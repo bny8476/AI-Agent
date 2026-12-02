@@ -1,0 +1,481 @@
+:root {
+  color-scheme: dark;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: #0d1117;
+  color: #e6edf3;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+}
+
+#root {
+  height: 100%;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.65rem 1.25rem;
+  background-color: #161b22;
+  border-bottom: 1px solid #30363d;
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+}
+
+.status-pill {
+  font-size: 0.85rem;
+  color: #7ee787;
+}
+
+.status-offline {
+  color: #f85149;
+}
+
+.ide-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 260px 1fr 380px;
+  overflow: hidden;
+}
+
+.sidebar-pane {
+  display: flex;
+  flex-direction: column;
+  background-color: #161b22;
+  border-right: 1px solid #30363d;
+  overflow: hidden;
+}
+
+.editor-pane {
+  display: flex;
+  flex-direction: column;
+  background-color: #0d1117;
+  overflow: hidden;
+}
+
+.chat-pane {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #30363d;
+  overflow: hidden;
+}
+
+/* Project Selector */
+.project-selector {
+  padding: 0.65rem;
+  border-bottom: 1px solid #30363d;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.project-selector-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.project-selector-row select {
+  flex: 1;
+  min-width: 0;
+  padding: 0.35rem 0.5rem;
+  background-color: #0d1117;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+}
+
+.btn-secondary {
+  padding: 0.35rem 0.6rem;
+  background-color: #21262d;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.project-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.project-create-form input {
+  padding: 0.4rem 0.5rem;
+  background-color: #0d1117;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+
+.project-create-form button {
+  padding: 0.4rem;
+  background-color: #238636;
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+/* File Explorer */
+.file-explorer {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.4rem 0;
+}
+
+.explorer-empty {
+  padding: 1rem;
+  font-size: 0.85rem;
+  color: #8b949e;
+}
+
+.tree-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: #c9d1d9;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-item:hover {
+  background-color: #21262d;
+}
+
+.tree-selected {
+  background-color: #1f6feb33;
+  color: #ffffff;
+}
+
+.tree-icon {
+  color: #8b949e;
+  width: 0.8rem;
+  display: inline-block;
+}
+
+/* Code Editor */
+.code-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.code-editor-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  background-color: #161b22;
+  border-bottom: 1px solid #30363d;
+  font-size: 0.85rem;
+}
+
+.code-editor-path {
+  font-weight: 600;
+}
+
+.code-editor-meta {
+  color: #8b949e;
+}
+
+.code-editor-body {
+  flex: 1;
+  overflow: auto;
+  padding: 0.75rem 0;
+}
+
+.code-editor-empty {
+  margin: auto;
+  color: #8b949e;
+  font-size: 0.9rem;
+}
+
+.code-lines {
+  margin: 0;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.code-line {
+  display: flex;
+  padding: 0 1rem;
+}
+
+.code-line:hover {
+  background-color: #161b22;
+}
+
+.line-number {
+  width: 3rem;
+  flex-shrink: 0;
+  color: #6e7681;
+  user-select: none;
+  text-align: right;
+  padding-right: 1rem;
+}
+
+.line-text {
+  white-space: pre;
+}
+
+.error-text {
+  color: #f85149;
+  font-size: 0.85rem;
+}
+
+/* Chat Panel */
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background-color: #161b22;
+  overflow: hidden;
+}
+
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.empty-state {
+  margin: auto;
+  text-align: center;
+  color: #8b949e;
+}
+
+.message {
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+}
+
+.message-user {
+  background-color: #1f2937;
+  align-self: flex-end;
+  max-width: 85%;
+}
+
+.message-assistant {
+  background-color: #0d1117;
+  align-self: flex-start;
+  max-width: 90%;
+}
+
+.message-role {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #8b949e;
+  margin-bottom: 0.35rem;
+}
+
+.message-content {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+.error-banner {
+  background-color: rgba(248, 81, 73, 0.15);
+  color: #f85149;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  border-top: 1px solid #f85149;
+}
+
+.chat-input-form {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-top: 1px solid #30363d;
+  background-color: #0d1117;
+}
+
+.chat-input-form textarea {
+  flex: 1;
+  resize: none;
+  padding: 0.65rem;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+  background-color: #161b22;
+  color: #e6edf3;
+  font-family: inherit;
+  font-size: 0.9rem;
+}
+
+.chat-input-form button {
+  padding: 0 1rem;
+  border-radius: 6px;
+  border: none;
+  background-color: #238636;
+  color: #ffffff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-input-form button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Sidebar Tabs & Search Panel */
+.sidebar-tabs {
+  display: flex;
+  border-bottom: 1px solid #30363d;
+}
+
+.sidebar-tabs button {
+  flex: 1;
+  padding: 0.45rem;
+  background: transparent;
+  border: none;
+  color: #8b949e;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sidebar-tabs button.tab-active {
+  color: #e6edf3;
+  border-bottom: 2px solid #238636;
+}
+
+.search-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.search-form {
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  border-bottom: 1px solid #30363d;
+}
+
+.search-form input {
+  padding: 0.4rem 0.5rem;
+  background-color: #0d1117;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+
+.search-controls {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.search-controls select {
+  flex: 1;
+  padding: 0.35rem;
+  background-color: #0d1117;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+
+.search-controls button {
+  padding: 0.35rem 0.75rem;
+  background-color: #238636;
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.search-status {
+  padding: 0.5rem 0.6rem;
+}
+
+.search-summary {
+  padding: 0.4rem 0.6rem;
+  font-size: 0.75rem;
+  color: #8b949e;
+  border-bottom: 1px solid #21262d;
+}
+
+.search-results {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.search-result-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid #21262d;
+  padding: 0.5rem 0.6rem;
+  cursor: pointer;
+  color: #e6edf3;
+}
+
+.search-result-item:hover {
+  background-color: #21262d;
+}
+
+.result-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.result-sub {
+  font-size: 0.75rem;
+  color: #8b949e;
+}
+
+.result-code {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.78rem;
+  color: #c9d1d9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 0.2rem;
+}
+
+.symbol-kind {
+  color: #79c0ff;
+  font-weight: 600;
+}
