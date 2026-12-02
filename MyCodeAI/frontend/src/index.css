@@ -479,3 +479,43 @@ body {
   color: #79c0ff;
   font-weight: 600;
 }
+
+/* Mode Switcher & Chat-Only Layout */
+.mode-switcher {
+  display: flex;
+  gap: 0.25rem;
+  background-color: #0d1117;
+  padding: 0.2rem;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+}
+
+.mode-btn {
+  padding: 0.3rem 0.9rem;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #8b949e;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mode-btn.mode-active {
+  background-color: #238636;
+  color: #ffffff;
+}
+
+.chat-only-layout {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  padding: 1rem;
+  overflow: hidden;
+}
+
+.chat-only-layout .chat-panel {
+  max-width: 860px;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}

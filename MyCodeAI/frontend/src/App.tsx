@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ChatPanel } from "./components/Chat/ChatPanel";
 import { CodeEditor } from "./components/CodeEditor/CodeEditor";
 import { FileExplorer } from "./components/FileExplorer/FileExplorer";
+import { ModeSwitcher } from "./components/ModeSwitcher/ModeSwitcher";
 import { ProjectSelector } from "./components/ProjectSelector/ProjectSelector";
 import { SearchPanel } from "./components/SearchPanel/SearchPanel";
 import { fetchHealth } from "./services/api";
@@ -11,7 +12,7 @@ import {
   listProjects,
   readProjectFile,
 } from "./services/projects";
-import { HealthResponse } from "./types/chat";
+import { AppMode, HealthResponse } from "./types/chat";
 import { FileContent, FileNode, Project, ProjectCreatePayload } from "./types/project";
 
 export function App() {
@@ -26,6 +27,7 @@ export function App() {
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<"files" | "search">("files");
+  const [appMode, setAppMode] = useState<AppMode>("codex");
 
   useEffect(() => {
     fetchHealth()
@@ -84,7 +86,8 @@ export function App() {
   return (
     <div className="app-shell">
       <header className="top-bar">
-        <div className="brand">MyCodeAI</div>
+        <div className="brand">MyAI</div>
+        <ModeSwitcher mode={appMode} onChange={setAppMode} />
         <div className="status-pill">
           {health ? (
             <span>
@@ -96,49 +99,55 @@ export function App() {
         </div>
       </header>
 
-      <main className="ide-layout">
-        <aside className="sidebar-pane">
-          <ProjectSelector
-            projects={projects}
-            selectedProjectId={selectedProjectId}
-            onSelect={setSelectedProjectId}
-            onCreate={handleCreateProject}
-          />
-          <div className="sidebar-tabs">
-            <button
-              type="button"
-              className={sidebarTab === "files" ? "tab-active" : ""}
-              onClick={() => setSidebarTab("files")}
-            >
-              Files
-            </button>
-            <button
-              type="button"
-              className={sidebarTab === "search" ? "tab-active" : ""}
-              onClick={() => setSidebarTab("search")}
-            >
-              Search
-            </button>
-          </div>
-          {sidebarTab === "files" ? (
-            <FileExplorer
-              files={files}
-              selectedPath={selectedFilePath}
-              onSelectFile={handleSelectFile}
+      {appMode === "chat" ? (
+        <main className="chat-only-layout">
+          <ChatPanel mode="chat" />
+        </main>
+      ) : (
+        <main className="ide-layout">
+          <aside className="sidebar-pane">
+            <ProjectSelector
+              projects={projects}
+              selectedProjectId={selectedProjectId}
+              onSelect={setSelectedProjectId}
+              onCreate={handleCreateProject}
             />
-          ) : (
-            <SearchPanel projectId={selectedProjectId} onSelectFile={handleSelectFile} />
-          )}
-        </aside>
+            <div className="sidebar-tabs">
+              <button
+                type="button"
+                className={sidebarTab === "files" ? "tab-active" : ""}
+                onClick={() => setSidebarTab("files")}
+              >
+                Files
+              </button>
+              <button
+                type="button"
+                className={sidebarTab === "search" ? "tab-active" : ""}
+                onClick={() => setSidebarTab("search")}
+              >
+                Search
+              </button>
+            </div>
+            {sidebarTab === "files" ? (
+              <FileExplorer
+                files={files}
+                selectedPath={selectedFilePath}
+                onSelectFile={handleSelectFile}
+              />
+            ) : (
+              <SearchPanel projectId={selectedProjectId} onSelectFile={handleSelectFile} />
+            )}
+          </aside>
 
-        <section className="editor-pane">
-          <CodeEditor file={fileContent} loading={fileLoading} error={fileError} />
-        </section>
+          <section className="editor-pane">
+            <CodeEditor file={fileContent} loading={fileLoading} error={fileError} />
+          </section>
 
-        <aside className="chat-pane">
-          <ChatPanel />
-        </aside>
-      </main>
+          <aside className="chat-pane">
+            <ChatPanel mode="codex" projectId={selectedProjectId} />
+          </aside>
+        </main>
+      )}
     </div>
   );
 }

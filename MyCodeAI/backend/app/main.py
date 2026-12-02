@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api.routes.chat import router as chat_router
+from backend.app.api.routes.codex import router as codex_router
 from backend.app.api.routes.projects import router as projects_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.config.settings import get_settings
@@ -32,6 +33,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(chat_router)
+    app.include_router(codex_router)
     app.include_router(projects_router)
     app.include_router(search_router)
     return app

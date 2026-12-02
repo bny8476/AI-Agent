@@ -11,6 +11,8 @@ class ChatMessageSchema(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=32000)
     history: List[ChatMessageSchema] = Field(default_factory=list)
+    mode: Literal["chat", "codex"] = "codex"
+    project_id: Optional[str] = None
 
 
 class ChatResponse(BaseModel):

@@ -1,4 +1,5 @@
 export type ChatRole = "system" | "user" | "assistant";
+export type AppMode = "chat" | "codex";
 
 export interface ChatMessage {
   role: ChatRole;
@@ -8,6 +9,8 @@ export interface ChatMessage {
 export interface ChatRequest {
   message: string;
   history: ChatMessage[];
+  mode?: AppMode;
+  project_id?: string | null;
 }
 
 export interface ChatResponse {

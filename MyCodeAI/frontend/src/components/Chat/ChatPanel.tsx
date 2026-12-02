@@ -1,8 +1,13 @@
 import { FormEvent, useState } from "react";
 import { sendChatMessage } from "../../services/api";
-import { ChatMessage } from "../../types/chat";
+import { AppMode, ChatMessage } from "../../types/chat";
 
-export function ChatPanel() {
+interface ChatPanelProps {
+  mode: AppMode;
+  projectId?: string | null;
+}
+
+export function ChatPanel({ mode, projectId }: ChatPanelProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -24,6 +29,8 @@ export function ChatPanel() {
       const res = await sendChatMessage({
         message: trimmed,
         history: nextHistory,
+        mode,
+        project_id: projectId,
       });
       setMessages((prev) => [...prev, { role: "assistant", content: res.reply }]);
     } catch (err) {
@@ -39,8 +46,12 @@ export function ChatPanel() {
       <div className="chat-messages">
         {messages.length === 0 ? (
           <div className="empty-state">
-            <h2>MyCodeAI</h2>
-            <p>Ask a coding question to get started.</p>
+            <h2>{mode === "chat" ? "🧠 ChatGPT" : "💻 Codex"}</h2>
+            <p>
+              {mode === "chat"
+                ? "How can I help you today?"
+                : "What should I work on?"}
+            </p>
           </div>
         ) : (
           messages.map((msg, idx) => (

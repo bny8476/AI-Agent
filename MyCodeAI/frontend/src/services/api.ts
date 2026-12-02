@@ -11,7 +11,8 @@ export async function fetchHealth(): Promise<HealthResponse> {
 }
 
 export async function sendChatMessage(payload: ChatRequest): Promise<ChatResponse> {
-  const res = await fetch(`${API_BASE}/chat`, {
+  const endpoint = payload.mode === "codex" ? "/codex" : "/chat";
+  const res = await fetch(`${API_BASE}${endpoint}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
