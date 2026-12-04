@@ -1,0 +1,24 @@
+[
+  {
+    "project_id": "6dda3165",
+    "owner_id": "u-proj-alice",
+    "name": "Alice Repo",
+    "workspace_path": "C:\\Users\\user\\AppData\\Local\\Temp\\pytest-of-user\\pytest-15\\test_user_cannot_list_or_acces0\\alice_repo",
+    "repository": null,
+    "branch": "main",
+    "index_status": "not_indexed",
+    "created_at": "2026-12-04T06:01:01.281739Z",
+    "updated_at": "2026-12-04T06:01:01.281739Z"
+  },
+  {
+    "project_id": "1573bf42",
+    "owner_id": "u-proj-alice",
+    "name": "Alice Repo",
+    "workspace_path": "C:\\Users\\user\\AppData\\Local\\Temp\\pytest-of-user\\pytest-16\\test_user_cannot_list_or_acces0\\alice_repo",
+    "repository": null,
+    "branch": "main",
+    "index_status": "not_indexed",
+    "created_at": "2026-12-04T06:05:44.290356Z",
+    "updated_at": "2026-12-04T06:05:44.290356Z"
+  }
+]

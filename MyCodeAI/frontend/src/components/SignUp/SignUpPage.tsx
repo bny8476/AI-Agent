@@ -1,4 +1,5 @@
 import { FormEvent, useState } from "react";
+import { setupAccount } from "../../services/auth";
 import "../SignIn/SignInPage.css";
 
 interface SignUpPageProps {
@@ -8,11 +9,28 @@ interface SignUpPageProps {
 
 export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!email.trim()) return;
-    onSignUp({ name: email.trim(), provider: "email" });
+    if (loading) return;
+    const username = email.trim();
+    if (!username || password.length < 8) {
+      setError("Username/email and a password of at least 8 characters are required.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await setupAccount({ username, password, email: username });
+      onSignUp({ name: res.user.username, provider: "password" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Registration failed.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -43,6 +61,9 @@ export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
           <p className="signin-subtitle">Enter your email to get started</p>
 
           <form className="signup-form" onSubmit={handleSubmit}>
+            {error && (
+              <p className="text-[12.5px] text-red-500 mb-1">{error}</p>
+            )}
             <div className="signup-input-wrap">
               <svg
                 className="signup-input-icon"
@@ -58,17 +79,25 @@ export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
                 <path d="m3 7 9 6 9-6" />
               </svg>
               <input
-                type="email"
-                placeholder="Enter your email address"
+                type="text"
+                placeholder="Enter your username or email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
-                autoFocus
               />
             </div>
-
-            <button type="submit" className="signup-continue-btn">
-              Continue
+            <div className="signup-input-wrap">
+              <input
+                type="password"
+                placeholder="Password (min 8 characters)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                minLength={8}
+                required
+              />
+            </div>
+            <button type="submit" className="signup-continue-btn" disabled={loading}>
+              {loading ? "Creating account..." : "Continue"}
             </button>
           </form>
 

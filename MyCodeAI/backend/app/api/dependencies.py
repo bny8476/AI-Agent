@@ -16,4 +16,5 @@ def get_llm_provider(settings: Settings = Depends(get_settings)) -> LLMProvider:
 @lru_cache
 def get_project_manager() -> ProjectManager:
     """Provide the singleton ProjectManager instance."""
-    return ProjectManager()
+    settings = get_settings()
+    return ProjectManager(allowed_roots=settings.approved_root_list)

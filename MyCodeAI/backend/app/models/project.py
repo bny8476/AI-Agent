@@ -13,6 +13,7 @@ class ProjectCreate(BaseModel):
 
 class ProjectResponse(BaseModel):
     project_id: str
+    owner_id: str = "local-user"
     name: str
     workspace_path: str
     repository: Optional[str] = None

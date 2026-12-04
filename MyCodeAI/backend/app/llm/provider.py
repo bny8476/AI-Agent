@@ -1,6 +1,7 @@
 from backend.app.config.settings import Settings
 from backend.app.llm.base import LLMConfigurationError, LLMProvider
 from backend.app.llm.cloud import CloudLLMProvider
+from backend.app.llm.custom import CustomTinyGPTProvider
 from backend.app.llm.local import LocalLLMProvider, MockLLMProvider
 
 
@@ -18,6 +19,9 @@ def create_llm_provider(settings: Settings) -> LLMProvider:
             temperature=settings.llm_temperature,
             timeout_seconds=settings.llm_timeout_seconds,
         )
+
+    if provider == "custom":
+        return CustomTinyGPTProvider(model=settings.llm_model or "tiny_gpt")
 
     if provider in {"openai", "anthropic", "gemini"}:
         return CloudLLMProvider(

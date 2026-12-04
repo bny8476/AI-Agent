@@ -1,4 +1,5 @@
 import { FormEvent, useState } from "react";
+import { login } from "../../services/auth";
 import "./SignInPage.css";
 
 interface SignInPageProps {
@@ -7,14 +8,30 @@ interface SignInPageProps {
 }
 
 export function SignInPage({ onSignIn, onSwitchToSignUp }: SignInPageProps) {
-  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [showEmailForm, setShowEmailForm] = useState(true);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  function handleEmailSubmit(e: FormEvent) {
+  async function handleEmailSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!email.trim()) return;
-    onSignIn({ name: email.trim(), provider: "email" });
+    if (loading) return;
+    const username = email.trim();
+    if (!username || !password) {
+      setError("Username/email and password are required.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await login({ username, password });
+      onSignIn({ name: res.user.username, provider: "password" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Invalid username or password.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -108,9 +125,12 @@ export function SignInPage({ onSignIn, onSwitchToSignUp }: SignInPageProps) {
             </button>
           ) : (
             <form className="signin-email-form" onSubmit={handleEmailSubmit}>
+              {error && (
+                <p className="text-[12.5px] text-red-500 mb-1">{error}</p>
+              )}
               <input
-                type="email"
-                placeholder="name@company.com"
+                type="text"
+                placeholder="Username or email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required

@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from backend.app.api.dependencies import get_project_manager
 from backend.app.codebase.languages import get_language_registry
 from backend.app.main import app
+from backend.tests.conftest import get_test_auth_headers
 from backend.app.projects.manager import ProjectManager
 
 
@@ -45,7 +46,7 @@ def test_polyglot_project_language_report_api(tmp_path: Path) -> None:
     app.dependency_overrides[get_project_manager] = lambda: manager
 
     try:
-        client = TestClient(app)
+        client = TestClient(app, headers=get_test_auth_headers())
         pid = client.post("/api/projects", json={"name": "Polyglot", "workspace_path": str(repo)}).json()["project_id"]
         res = client.get(f"/api/projects/{pid}/languages")
         assert res.status_code == 200

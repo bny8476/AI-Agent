@@ -5,7 +5,7 @@
   padding: 1.5rem 2rem;
   overflow-y: auto;
   width: 100%;
-  background-color: #ffffff;
+  background-color: #f5f5f5;
   color: #0d0d0d;
 }
 
@@ -68,7 +68,7 @@
 }
 
 .tools-tab-active {
-  background-color: #ffffff;
+  background-color: #f5f5f5;
   color: #0d0d0d;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
@@ -170,7 +170,7 @@
   padding: 0.35rem 0.85rem;
   border-radius: 9999px;
   border: 1px solid #e5e7eb;
-  background-color: #ffffff;
+  background-color: #f5f5f5;
   color: #0d0d0d;
   font-size: 0.78rem;
   font-weight: 500;
@@ -190,7 +190,7 @@
 }
 
 :root[data-theme="dark"] .tools-marketplace-btn {
-  background-color: #ffffff;
+  background-color: #f5f5f5;
   color: #0b0b0d;
 }
 

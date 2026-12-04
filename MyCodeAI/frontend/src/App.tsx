@@ -23,6 +23,16 @@ import {
   X,
 } from "lucide-react";
 import { ASSETS } from "./assets";
+import {
+  applyCodexEdit,
+  discoverCodexTests,
+  FileChangeProposal,
+  runCodexTests,
+  sendChatMessage,
+  TestDiscoveryResult,
+  TestRunResult,
+} from "./services/api";
+import { listProjects } from "./services/projects";
 import { AIPrompt } from "./components/AIPrompt/AIPrompt";
 import {
   DocumentArtifact,
@@ -51,6 +61,9 @@ interface Message {
   imageSrc?: string;
   document?: DocumentArtifact;
   reasoningSteps?: string[];
+  editProposals?: FileChangeProposal[];
+  editStatus?: "pending" | "applying" | "applied" | "rejected" | "error";
+  editError?: string;
 }
 
 const NAV_ITEMS = [
@@ -106,6 +119,22 @@ export default function App() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [newProjectTitle, setNewProjectTitle] = useState("");
   const [selectedProjectName, setSelectedProjectName] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [projectIdByName, setProjectIdByName] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    listProjects()
+      .then((items) => {
+        const map: Record<string, string> = {};
+        for (const p of items) {
+          map[p.name] = p.project_id;
+        }
+        setProjectIdByName(map);
+      })
+      .catch(() => {
+        // Ignore if not authenticated yet
+      });
+  }, []);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [promoDismissed, setPromoDismissed] = useState(false);
   const [authView, setAuthView] = useState<"none" | "signin" | "signup" | "verify" | "otp" | "setup">("none");
@@ -116,6 +145,32 @@ export default function App() {
   const [viewerImage, setViewerImage] = useState<string | null>(null);
   const [activeDocument, setActiveDocument] = useState<DocumentArtifact | null>(null);
   const [isDocExpanded, setIsDocExpanded] = useState(false);
+  const [chatStatus, setChatStatus] = useState<
+    "idle" | "sending" | "receiving" | "completed" | "error"
+  >("idle");
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [testDiscovery, setTestDiscovery] = useState<TestDiscoveryResult | null>(null);
+  const [testRunResult, setTestRunResult] = useState<TestRunResult | null>(null);
+  const [testRunning, setTestRunning] = useState(false);
+
+  useEffect(() => {
+    setTestRunResult(null);
+    if (appMode !== "codex" || !selectedProjectId) {
+      setTestDiscovery(null);
+      return;
+    }
+    let active = true;
+    discoverCodexTests(selectedProjectId)
+      .then((res) => {
+        if (active) setTestDiscovery(res);
+      })
+      .catch(() => {
+        if (active) setTestDiscovery(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [appMode, selectedProjectId]);
   const [pinnedChats, setPinnedChats] = useState<string[]>([]);
   const [recentMenuItem, setRecentMenuItem] = useState<string | null>(null);
   const [editingRecentItem, setEditingRecentItem] = useState<string | null>(null);
@@ -229,13 +284,13 @@ export default function App() {
                 setAppMode("chat");
                 setBrandMenuOpen(false);
               }}
-              className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left hover:bg-[#f5f5f5] cursor-pointer"
+              className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left hover:bg-[#f5f5f5] dark:hover:bg-[#262626] cursor-pointer"
             >
               <div>
-                <div className="text-[13px] font-semibold text-[#0d0d0d]">ChatGPT</div>
-                <div className="text-[11px] text-[#6b7280]">Create, learn, and explore</div>
+                <div className="text-[13px] font-semibold text-[#0d0d0d] dark:text-white">ChatGPT</div>
+                <div className="text-[11px] text-[#6b7280] dark:text-[#a3a3a3]">Create, learn, and explore</div>
               </div>
-              {appMode === "chat" && <Check size={14} />}
+              {appMode === "chat" && <Check size={14} className="text-[#0d0d0d] dark:text-white" />}
             </button>
             <button
               type="button"
@@ -243,13 +298,13 @@ export default function App() {
                 setAppMode("codex");
                 setBrandMenuOpen(false);
               }}
-              className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left hover:bg-[#f5f5f5] cursor-pointer"
+              className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left hover:bg-[#f5f5f5] dark:hover:bg-[#262626] cursor-pointer"
             >
               <div>
-                <div className="text-[13px] font-semibold text-[#0d0d0d]">Codex</div>
-                <div className="text-[11px] text-[#6b7280]">Build, debug, and ship</div>
+                <div className="text-[13px] font-semibold text-[#0d0d0d] dark:text-white">Codex</div>
+                <div className="text-[11px] text-[#6b7280] dark:text-[#a3a3a3]">Build, debug, and ship</div>
               </div>
-              {appMode === "codex" && <Check size={14} />}
+              {appMode === "codex" && <Check size={14} className="text-[#0d0d0d] dark:text-white" />}
             </button>
           </div>
         )}
@@ -400,6 +455,7 @@ export default function App() {
                     setShowSettings(false);
                     setActiveNav("");
                     setSelectedProjectName(project);
+setSelectedProjectId(projectIdByName[project] ?? null);
                     setMobileMenuOpen(false);
                   }}
                   className="flex flex-1 min-w-0 gap-[8px] items-center pb-[10px] pt-[9px] pl-[10px] pr-1 text-left cursor-pointer"
@@ -688,24 +744,24 @@ export default function App() {
             </button>
           </div>
           <div className="p-3">
-            <h3 className="text-[13px] font-semibold text-[#0d0d0d] leading-snug mb-1">
+            <h3 className="text-[13px] font-semibold text-[#0d0d0d] dark:text-white leading-snug mb-1">
               Try advanced features for free
             </h3>
-            <p className="text-[11px] text-[#6b7280] leading-relaxed mb-3">
+            <p className="text-[11px] text-[#6b7280] dark:text-[#a3a3a3] leading-relaxed mb-3">
               Get smarter responses, upload files, create images, and more by logging in.
             </p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setAuthView("signin")}
-                className="rounded-full bg-[#0d0d0f] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#262626] cursor-pointer"
+                className="rounded-full bg-[#0d0d0f] dark:bg-white px-3.5 py-1.5 text-[12px] font-medium text-white dark:text-[#0d0d0f] hover:bg-[#262626] dark:hover:bg-[#e5e5e5] cursor-pointer"
               >
                 Log in
               </button>
               <button
                 type="button"
                 onClick={() => setAuthView("signup")}
-                className="rounded-full border border-[#e5e7eb] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[#0d0d0d] hover:bg-[#f5f5f5] cursor-pointer"
+                className="rounded-full border border-[#e5e7eb] dark:border-[#333] bg-white dark:bg-[#1f1f1f] px-3.5 py-1.5 text-[12px] font-medium text-[#0d0d0d] dark:text-white hover:bg-[#f5f5f5] dark:hover:bg-[#2a2a2a] cursor-pointer"
               >
                 Sign up
               </button>
@@ -850,6 +906,7 @@ export default function App() {
                   setShowSettings(false);
                   setActiveNav("");
                   setSelectedProjectName(project);
+setSelectedProjectId(projectIdByName[project] ?? null);
                 }}
                 className="flex items-center justify-center size-[38px] rounded-[10px] hover:bg-white/60 transition-colors cursor-pointer"
               >
@@ -875,27 +932,15 @@ export default function App() {
 
       {/* Main Content Area */}
       <main
-        className="bg-white flex flex-1 flex-col items-center justify-between min-w-0 overflow-hidden p-[12px] relative rounded-[24px]"
+        className={`bg-[#f5f5f5] flex flex-1 flex-col items-center justify-between min-w-0 overflow-hidden relative ${
+          activeDocument ? "p-0" : "p-[12px]"
+        }`}
         data-node-id="2001:30104"
         data-name="Chat/Main Content Area"
       >
-        {/* Ambient Bottom Glow */}
-        <div
-          className="absolute blur-[87px] h-[1150.103px] left-[31px] opacity-50 top-[380px] w-[1129px] pointer-events-none select-none"
-          data-node-id="2001:33029"
-          data-name="Widget/App Icon"
-        >
-          <div className="absolute inset-0 overflow-hidden pointer-events-none">
-            <img
-              alt=""
-              className="absolute h-[158.72%] left-[-30.84%] max-w-none top-[-25.69%] w-[161.68%]"
-              src={ASSETS.widgetAppIcon}
-            />
-          </div>
-        </div>
 
-        {/* Top Toolbar (hidden on Settings, Tools, or Project Details page) */}
-        {!showSettings && activeNav !== "tools" && !selectedProjectName && (
+        {/* Top Toolbar (hidden on Settings, Tools, Project Details, or split-screen Document Preview) */}
+        {!showSettings && activeNav !== "tools" && !selectedProjectName && !activeDocument && (
         <header
           className="flex flex-col items-start relative z-10 shrink-0 w-full"
           data-node-id="2001:33033"
@@ -1038,15 +1083,17 @@ export default function App() {
           ) : (
             /* Active Conversation View (splits when a document is previewed) */
             <div
-              className={`flex-1 w-full min-h-0 flex gap-4 ${
-                activeDocument ? "max-w-[1440px] items-stretch" : "max-w-[700px] flex-col"
+              className={`flex-1 w-full min-h-0 flex ${
+                activeDocument
+                  ? "max-w-full flex-col lg:flex-row items-stretch gap-0"
+                  : "max-w-[960px] flex-col gap-4"
               }`}
             >
               {!(activeDocument && isDocExpanded) && (
               <div
                 className={`flex flex-col min-h-0 ${
                   activeDocument
-                    ? "w-[440px] shrink-0 bg-white dark:bg-[#141414] rounded-[20px] border border-[#ebebeb] dark:border-[#262626] p-4 gap-3"
+                    ? "w-full lg:w-[46%] lg:max-w-[560px] shrink-0 bg-[#f5f5f5] dark:bg-[#0b0b0d] rounded-none border-b lg:border-b-0 lg:border-r border-[#e5e5e5] dark:border-[#262626] shadow-none p-4 gap-3"
                     : "w-full flex-1"
                 }`}
               >
@@ -1162,14 +1209,142 @@ export default function App() {
                         </div>
                       </div>
                     ) : (
-                      <div
-                        className={`rounded-[18px] px-[16px] py-[12px] max-w-[80%] font-['Manrope:Regular'] text-[14px] leading-[21px] whitespace-pre-wrap ${
-                          msg.role === "user"
-                            ? "bg-[#0d0d0d] text-white"
-                            : "bg-[#f9f9f9] text-[#0d0d0d]"
-                        }`}
-                      >
-                        {msg.content}
+                      <div className="flex flex-col gap-2 max-w-[85%]">
+                        <div
+                          className={`rounded-[18px] px-[16px] py-[11px] text-[14.5px] leading-[1.6] whitespace-pre-wrap ${
+                            msg.role === "user"
+                              ? "bg-[#e9e7df] text-[#141413] dark:bg-[#242429] dark:text-[#f5f5f5]"
+                              : "bg-transparent text-[#141413] dark:text-[#ececec] px-0 py-1"
+                          }`}
+                        >
+                          {msg.content}
+                        </div>
+
+                        {msg.editProposals && msg.editProposals.length > 0 && (
+                          <div className="rounded-[12px] border border-[#e5e5e5] dark:border-[#2e2e36] bg-white dark:bg-[#16161a] p-3 space-y-2.5 text-[12.5px]">
+                            {msg.editProposals.map((prop) => (
+                              <div key={prop.path} className="space-y-1">
+                                <div className="font-semibold text-[#0d0d0d] dark:text-white flex items-center justify-between">
+                                  <span>{prop.path}</span>
+                                  <span className="text-[11px] font-normal text-[#6b7280] dark:text-[#a3a3a3]">
+                                    {prop.summary}
+                                  </span>
+                                </div>
+                                <pre className="overflow-x-auto rounded-[8px] bg-[#f8f8f8] dark:bg-[#0b0b0d] p-2.5 text-[11.5px] leading-[1.45] font-mono text-[#1a1a1a] dark:text-[#d4d4d4] border border-[#ebebeb] dark:border-[#262626]">
+                                  {prop.diff || "(No diff)"}
+                                </pre>
+                              </div>
+                            ))}
+
+                            {msg.editError && (
+                              <p className="text-[12px] text-red-500">{msg.editError}</p>
+                            )}
+
+                            <div className="flex items-center gap-2 pt-1">
+                              {(!msg.editStatus || msg.editStatus === "pending" || msg.editStatus === "error") && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const pid = msg.editProposals![0].project_id;
+                                      if (selectedProjectId && selectedProjectId !== pid) {
+                                        setMessages((prev) =>
+                                          prev.map((m) =>
+                                            m.id === msg.id
+                                              ? {
+                                                  ...m,
+                                                  editStatus: "error",
+                                                  editError: "Selected project changed; cannot apply stale proposal.",
+                                                }
+                                              : m
+                                          )
+                                        );
+                                        return;
+                                      }
+                                      setMessages((prev) =>
+                                        prev.map((m) =>
+                                          m.id === msg.id ? { ...m, editStatus: "applying", editError: undefined } : m
+                                        )
+                                      );
+                                      void (async () => {
+                                        try {
+                                          const res = await applyCodexEdit(
+                                            pid,
+                                            msg.editProposals!.map((p) => ({
+                                              path: p.path,
+                                              original_hash: p.original_hash,
+                                              proposed_content: p.proposed_content,
+                                            }))
+                                          );
+                                          if (res.failed.length > 0) {
+                                            setMessages((prev) =>
+                                              prev.map((m) =>
+                                                m.id === msg.id
+                                                  ? {
+                                                      ...m,
+                                                      editStatus: "error",
+                                                      editError: `Failed to apply: ${res.failed.join(", ")}`,
+                                                    }
+                                                  : m
+                                              )
+                                            );
+                                          } else {
+                                            setMessages((prev) =>
+                                              prev.map((m) =>
+                                                m.id === msg.id ? { ...m, editStatus: "applied" } : m
+                                              )
+                                            );
+                                          }
+                                        } catch (err) {
+                                          setMessages((prev) =>
+                                            prev.map((m) =>
+                                              m.id === msg.id
+                                                ? {
+                                                    ...m,
+                                                    editStatus: "error",
+                                                    editError: err instanceof Error ? err.message : "Failed to apply edits.",
+                                                  }
+                                                : m
+                                            )
+                                          );
+                                        }
+                                      })();
+                                    }}
+                                    className="px-3 py-1 rounded-full bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-[12px] font-medium cursor-pointer"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setMessages((prev) =>
+                                        prev.map((m) =>
+                                          m.id === msg.id ? { ...m, editStatus: "rejected" } : m
+                                        )
+                                      )
+                                    }
+                                    className="px-3 py-1 rounded-full border border-[#d4d4d4] dark:border-[#333] text-[#333] dark:text-[#d4d4d4] text-[12px] font-medium cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                </>
+                              )}
+                              {msg.editStatus === "applying" && (
+                                <span className="text-[12px] text-[#6b7280]">Applying changes...</span>
+                              )}
+                              {msg.editStatus === "applied" && (
+                                <span className="text-[12px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                  Changes applied
+                                </span>
+                              )}
+                              {msg.editStatus === "rejected" && (
+                                <span className="text-[12px] text-[#6b7280] font-medium">
+                                  Changes rejected
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1182,19 +1357,55 @@ export default function App() {
                       externalValue={inputValue}
                       onExternalValueConsumed={() => setInputValue("")}
                       onSubmit={(val, model, opts) => {
+                        if (chatStatus === "sending" || chatStatus === "receiving") return;
+                        const trimmed = val.trim();
+                        if (!trimmed && opts.files.length === 0) return;
+
                         const userText = opts.files.length
                           ? `${val ? val + "\n" : ""}[Attached: ${opts.files.map((f) => f.name).join(", ")}]`
                           : val;
+                        const history = messages.map((m) => ({
+                          role: m.role,
+                          content: m.content,
+                        }));
+
                         setMessages((prev) => [
                           ...prev,
                           { id: `user-${Date.now()}`, role: "user", content: userText },
-                          {
-                            id: `assistant-${Date.now() + 1}`,
-                            role: "assistant",
-                            content: `Updated "${activeDocument.filename}" based on your request: "${val || opts.files[0]?.name}".`,
-                            model,
-                          },
                         ]);
+                        setChatError(null);
+                        setChatStatus("sending");
+
+                        void (async () => {
+                          try {
+                            setChatStatus("receiving");
+                            const res = await sendChatMessage({
+                              message: userText,
+                              history,
+                              mode: appMode,
+                              project_id: appMode === "codex" ? selectedProjectId : null,
+                            });
+                            setMessages((prev) => [
+                              ...prev,
+                              {
+                                id: `assistant-${Date.now() + 1}`,
+                                role: "assistant",
+                                content: res.reply,
+                                model: res.model || model,
+                              },
+                            ]);
+                            setChatStatus("completed");
+                          } catch (err) {
+                            const raw =
+                              err instanceof Error ? err.message : "Failed to reach backend.";
+                            const friendly =
+                              raw === "Failed to fetch"
+                                ? "Backend offline or unreachable at http://127.0.0.1:8000."
+                                : raw;
+                            setChatError(friendly);
+                            setChatStatus("error");
+                          }
+                        })();
                       }}
                     />
                   </div>
@@ -1221,19 +1432,109 @@ export default function App() {
             </div>
           )}
 
+          {/* Codex Test Runner Bar */}
+          {appMode === "codex" && selectedProjectId && testDiscovery && (
+            <div className="w-full max-w-[960px] rounded-[12px] border border-[#e5e5e5] dark:border-[#262626] bg-white dark:bg-[#141418] px-3 py-2 text-[12.5px] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[#555] dark:text-[#a3a3a3]">
+                  <span className="font-semibold text-[#0d0d0d] dark:text-white">
+                    Tests ({testDiscovery.framework})
+                  </span>
+                  {testDiscovery.command.length > 0 && (
+                    <code className="px-1.5 py-0.5 rounded bg-[#f5f5f5] dark:bg-[#1f1f24] text-[11.5px]">
+                      {testDiscovery.command.join(" ")}
+                    </code>
+                  )}
+                </div>
+                {testDiscovery.command.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={testRunning}
+                    onClick={() => {
+                      if (testRunning || !selectedProjectId) return;
+                      setTestRunning(true);
+                      void (async () => {
+                        try {
+                          const res = await runCodexTests(selectedProjectId, testDiscovery.command);
+                          setTestRunResult(res);
+                        } catch (err) {
+                          setTestRunResult({
+                            project_id: selectedProjectId,
+                            command: testDiscovery.command,
+                            working_dir: ".",
+                            exit_code: -1,
+                            duration_seconds: 0,
+                            status: "error",
+                            output: "",
+                            error: err instanceof Error ? err.message : "Failed to run tests.",
+                          });
+                        } finally {
+                          setTestRunning(false);
+                        }
+                      })();
+                    }}
+                    className="px-3 py-1 rounded-full bg-[#0d0d0d] dark:bg-white text-white dark:text-[#0d0d0d] text-[12px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {testRunning ? "Running..." : "Run Tests"}
+                  </button>
+                )}
+              </div>
+              {testRunResult && (
+                <div className="pt-1 border-t border-[#f0f0f0] dark:border-[#262626] space-y-1">
+                  <div className="flex items-center gap-3 text-[11.5px]">
+                    <span
+                      className={
+                        testRunResult.status === "passed"
+                          ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                          : "text-red-500 font-semibold"
+                      }
+                    >
+                      {testRunResult.status.toUpperCase()} (exit {testRunResult.exit_code})
+                    </span>
+                    <span className="text-[#8a8a8a]">{testRunResult.duration_seconds}s</span>
+                  </div>
+                  {(testRunResult.error || testRunResult.output) && (
+                    <pre className="max-h-[140px] overflow-auto rounded bg-[#f8f8f8] dark:bg-[#0b0b0d] p-2 text-[11px] font-mono text-[#1a1a1a] dark:text-[#d4d4d4]">
+                      {testRunResult.error || testRunResult.output}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Chat Status / Error Banner */}
+          {(chatStatus === "sending" || chatStatus === "receiving") && (
+            <div className="w-full max-w-[960px] px-2 py-1 text-[12.5px] text-[#6b7280] dark:text-[#a3a3a3] flex items-center gap-2">
+              <span className="inline-block size-2 rounded-full bg-blue-500 animate-pulse" />
+              <span>
+                {chatStatus === "sending" ? "Sending..." : "Receiving response..."}
+              </span>
+            </div>
+          )}
+          {chatError && (
+            <div className="w-full max-w-[960px] px-3 py-2 rounded-[10px] bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 text-[13px]">
+              {chatError}
+            </div>
+          )}
+
           {/* Chat Input Box (hidden here when split-screen document preview is open, since it's inside the left panel) */}
           {!activeDocument && (
             <AIPrompt
             externalValue={inputValue}
             onExternalValueConsumed={() => setInputValue("")}
             onSubmit={(val, model, opts) => {
+              if (chatStatus === "sending" || chatStatus === "receiving") return;
+              const trimmed = val.trim();
+              if (!trimmed && opts.files.length === 0) return;
+
               const userText = opts.files.length
                 ? `${val ? val + "\n" : ""}[Attached: ${opts.files.map((f) => f.name).join(", ")}]`
                 : val;
-              const title = val.trim()
-                ? val.trim().length > 36
-                  ? `${val.trim().slice(0, 36)}…`
-                  : val.trim()
+              const title = trimmed
+                ? trimmed.length > 36
+                  ? `${trimmed.slice(0, 36)}…`
+                  : trimmed
                 : opts.files[0]?.name ?? "New Chat";
 
               if (messages.length === 0) {
@@ -1242,138 +1543,48 @@ export default function App() {
                 setSelectedRecent(title);
               }
 
-              const hasDocAttachment = opts.files.some((f) =>
-                /\.(pdf|docx?|txt|md|sql|pptx?|csv|json)$/i.test(f.name)
-              );
-              const isSlidePrompt =
-                /presentation|slide|deck|pptx|outline/i.test(val) ||
-                opts.files.some((f) => /\.pptx?$/i.test(f.name));
-              const isDocPrompt =
-                hasDocAttachment ||
-                isSlidePrompt ||
-                /document|contract|schema|report|draft|edit|write a/i.test(val);
-              const isImagePrompt =
-                !isDocPrompt &&
-                (/image|generate|diagram|draw|logo|color|picture|photo/i.test(val) ||
-                  opts.files.some((f) => f.type.startsWith("image/")));
-
-              const attachedName = opts.files[0]?.name;
-              const docArtifact: DocumentArtifact | undefined = isDocPrompt
-                ? isSlidePrompt
-                  ? {
-                      id: `doc-${Date.now()}`,
-                      filename: attachedName || "Brand-guideline-outline.pptx",
-                      sizeLabel: "22.1 MB · Presentation",
-                      kind: "slides",
-                      title: val.trim() || "Brand Guideline Presentation",
-                      rawContent: `# ${val.trim() || "Brand Guideline Presentation"}\n\nSlide 1: Overview & Purpose\nSlide 2: Illustrations & Visual Identity\nSlide 3: Typography & Color System\nSlide 4: Use Cases & Q&A`,
-                      slides: [
-                        {
-                          id: "s1",
-                          slideNumber: 1,
-                          title: "Target Audience & Overview",
-                          subtitle:
-                            "Introduction to the brand guideline purpose, core values, and visual identity pillars.",
-                          accent: "#7c6ff6",
-                        },
-                        {
-                          id: "s2",
-                          slideNumber: 2,
-                          title: "Illustrations",
-                          subtitle:
-                            "Illustrations are an integral part of visual identity, adding personality, creativity, and a touch of artistry to your brand.",
-                          bullets: [
-                            "Consistent line weight and geometric proportions",
-                            "Balanced brand palette with warm human tones",
-                            "Clear visual hierarchy for complex ideas",
-                          ],
-                        },
-                        {
-                          id: "s3",
-                          slideNumber: 3,
-                          title: "Typography & Color",
-                          subtitle:
-                            "Primary display and body typefaces paired with accessible contrast ratios.",
-                        },
-                        {
-                          id: "s4",
-                          slideNumber: 4,
-                          title: "Use Cases & Q&A",
-                          subtitle:
-                            "Practical examples across web, mobile, and print deliverables.",
-                        },
-                      ],
-                    }
-                  : {
-                      id: `doc-${Date.now()}`,
-                      filename: attachedName || "contract_generator_schema.docs",
-                      sizeLabel: "22.1 MB · Document",
-                      kind: "document",
-                      title:
-                        attachedName
-                          ? `Edited: ${attachedName}`
-                          : "AI-Powered Document Architecture & Design",
-                      rawContent: `# ${val.trim() || "Document Draft"}\n\nGenerated by Agentra · Main Agent`,
-                      sections: [
-                        {
-                          paragraphs: [
-                            "A modular, clause-based document generation engine built for scale. Each section lives as an independent record — reusable, versioned, and variable-aware.",
-                          ],
-                        },
-                        {
-                          heading: "Data Architecture Overview",
-                          paragraphs: [
-                            "The structure is built around three core entities: templates (reusable blocks), assembled documents, and dynamic field variables (party names, dates, and amounts).",
-                          ],
-                          quote:
-                            "Variable interpolation happens at render time — templates stay clean and version history reflects what was actually sent.",
-                        },
-                        {
-                          heading: "Key Structure & Next Steps",
-                          bullets: [
-                            "Modular section blocks with independent versioning",
-                            "Dynamic variable interpolation with validation",
-                            "Click any text to select and ask Agentra to edit",
-                          ],
-                        },
-                      ],
-                    }
-                : undefined;
+              const history = messages.map((m) => ({
+                role: m.role,
+                content: m.content,
+              }));
 
               setMessages((prev) => [
                 ...prev,
                 { id: `user-${Date.now()}`, role: "user", content: userText },
-                isImagePrompt
-                  ? {
+              ]);
+              setChatError(null);
+              setChatStatus("sending");
+
+              void (async () => {
+                try {
+                  setChatStatus("receiving");
+                  const res = await sendChatMessage({
+                    message: userText,
+                    history,
+                    mode: appMode,
+                    project_id: appMode === "codex" ? selectedProjectId : null,
+                  });
+                  setMessages((prev) => [
+                    ...prev,
+                    {
                       id: `assistant-${Date.now() + 1}`,
                       role: "assistant",
-                      content: "Image created",
-                      model,
-                      imageSrc: ASSETS.widgetAppIcon,
-                    }
-                  : docArtifact
-                    ? {
-                        id: `assistant-${Date.now() + 1}`,
-                        role: "assistant",
-                        content: isSlidePrompt
-                          ? "I recommend a slide deck starting with an overview of its purpose and benefits, followed by visual guidelines, use cases, and Q&A. Click the document below to preview."
-                          : attachedName
-                            ? `I've processed "${attachedName}" and prepared the updated document. Click the document card below to open the split-screen preview and edit.`
-                            : "For a modular document system, storing sections as independent blocks lets you mix, match, and version them cleanly. Click the document below to preview.",
-                        model,
-                        reasoningSteps: [
-                          "Reasoned for 5 sec",
-                          "Analyzed requirements",
-                        ],
-                        document: docArtifact,
-                      }
-                    : {
-                        id: `assistant-${Date.now() + 1}`,
-                        role: "assistant",
-                        content: `I'm ready to help with "${val || opts.files[0]?.name}". Running on ${model}${opts.effort ? ` (Effort: ${opts.effort})` : ""}.`,
-                        model,
-                      },
-              ]);
+                      content: res.reply,
+                      model: res.model || model,
+                    },
+                  ]);
+                  setChatStatus("completed");
+                } catch (err) {
+                  const raw =
+                    err instanceof Error ? err.message : "Failed to reach backend.";
+                  const friendly =
+                    raw === "Failed to fetch"
+                      ? "Backend offline or unreachable at http://127.0.0.1:8000."
+                      : raw;
+                  setChatError(friendly);
+                  setChatStatus("error");
+                }
+              })();
             }}
           />
           )}

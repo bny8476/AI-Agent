@@ -1,6 +1,22 @@
 @import 'tailwindcss';
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+@layer base {
+  html,
+  body,
+  #root,
+  button,
+  input,
+  textarea,
+  select {
+    font-family: "Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif;
+  }
+}
+
+[class*="font-['Manrope"] {
+  font-family: "Google Sans Flex", "Google Sans", "Helvetica Neue", sans-serif !important;
+}
+
 @font-face {
   font-family: 'Manrope:Regular';
   src: url('https://static.figma.com/font/Manrope_wght__1') format('woff2');
@@ -49,7 +65,7 @@
 }
 
 :root[data-theme="dark"] [data-name="Chat/Main Content Area"] {
-  background-color: #141418 !important;
+  background-color: #0b0b0d !important;
   color: #f9fafb;
 }
 
@@ -161,7 +177,7 @@
 }
 
 :root[data-theme="dark"] [data-name="Chat/Input Box"] button[aria-label="Send message"]:not(:disabled) {
-  background-color: #ffffff !important;
+  background-color: #f5f5f5 !important;
   color: #0b0b0d !important;
 }
 
@@ -231,6 +247,6 @@
 }
 
 :root[data-theme="dark"] [data-name="ModelSelector/Popover"] button[type="submit"] {
-  background-color: #ffffff !important;
+  background-color: #f5f5f5 !important;
   color: #0b0b0d !important;
 }

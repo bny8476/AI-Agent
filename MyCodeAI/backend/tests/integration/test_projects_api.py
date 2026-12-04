@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.api.dependencies import get_project_manager
 from backend.app.main import app
+from backend.tests.conftest import get_test_auth_headers
 from backend.app.projects.manager import ProjectManager
 
 
@@ -17,7 +18,7 @@ def test_projects_lifecycle_and_file_reading(tmp_path: Path) -> None:
     app.dependency_overrides[get_project_manager] = lambda: manager
 
     try:
-        client = TestClient(app)
+        client = TestClient(app, headers=get_test_auth_headers())
 
         # Create project
         create_res = client.post(

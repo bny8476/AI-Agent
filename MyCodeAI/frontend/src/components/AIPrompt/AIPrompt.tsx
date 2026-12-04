@@ -152,7 +152,7 @@ function AttachmentChip({
 export function AIPrompt({
   models = DEFAULT_MODELS,
   placeholder = "Ask anything. Type / for commands",
-  headerText = "Claude Fable 5.1 is free this weekend",
+  headerText = "",
   headerAction = "Try it",
   promotedModel = "Claude Fable 5.1",
   onSubmit,
@@ -456,7 +456,7 @@ export function AIPrompt({
                 addFiles(e.clipboardData.files);
               }
             }}
-            className="min-h-[68px] w-full resize-none border-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] text-black leading-relaxed placeholder:text-black/35 focus:outline-none"
+            className="min-h-[44px] w-full resize-none border-none bg-transparent px-4 pt-2.5 pb-1 text-[15px] text-black leading-relaxed placeholder:text-black/35 focus:outline-none"
           />
 
           <div className="flex items-center gap-1 px-2.5 pt-1 pb-2.5">

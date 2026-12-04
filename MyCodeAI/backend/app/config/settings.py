@@ -30,6 +30,45 @@ class Settings(BaseSettings):
     llm_max_tokens: int = 2048
     llm_timeout_seconds: int = 60
 
+    # Workspace security settings
+    approved_workspace_roots: str = ""
+    max_file_size_bytes: int = 5 * 1024 * 1024
+    max_scan_depth: int = 12
+
+    # Codex context budget settings
+    codex_max_files: int = 5
+    codex_max_chars_per_file: int = 4000
+    codex_max_context_chars: int = 16000
+
+    # Codex tool execution limits
+    codex_max_tool_calls: int = 4
+    codex_tool_timeout_seconds: int = 15
+    codex_max_tool_output_chars: int = 4000
+
+    @property
+    def approved_root_list(self) -> List[Path]:
+        return [
+            Path(p.strip()).resolve()
+            for p in self.approved_workspace_roots.split(",")
+            if p.strip()
+        ]
+    database_url: str = ""
+
+    # Authentication settings
+    jwt_secret: str = ""
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 60
+    allow_registration: bool = False
+
+    def effective_jwt_secret(self) -> str:
+        if self.jwt_secret and len(self.jwt_secret) >= 32:
+            return self.jwt_secret
+        if self.app_env.lower() == "production":
+            raise RuntimeError(
+                "JWT_SECRET must be set to a strong secret (>= 32 chars) in production."
+            )
+        return self.jwt_secret or "dev-only-insecure-jwt-secret-change-me-32chars"
+
     @property
     def cors_origin_list(self) -> List[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]

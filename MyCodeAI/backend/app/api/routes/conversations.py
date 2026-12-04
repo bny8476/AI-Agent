@@ -1,0 +1,161 @@
+from datetime import datetime
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
+
+from backend.app.auth.dependencies import get_current_user
+from backend.app.database.connection import get_db
+from backend.app.database.models import User
+from backend.app.database.repositories.chat_repository import ChatRepository
+
+router = APIRouter(prefix="/api/conversations", tags=["conversations"])
+
+
+class ConversationCreate(BaseModel):
+    title: str = "New Chat"
+    mode: str = "chat"
+    project_id: Optional[str] = None
+
+
+class ConversationUpdate(BaseModel):
+    title: Optional[str] = None
+    archived: Optional[bool] = None
+
+
+class ConversationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    conversation_id: str
+    project_id: Optional[str] = None
+    user_id: str
+    mode: str
+    title: str
+    archived: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class MessageCreate(BaseModel):
+    role: str
+    content: str
+    model: Optional[str] = None
+
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    message_id: str
+    conversation_id: str
+    role: str
+    content: str
+    model: Optional[str] = None
+    created_at: datetime
+
+
+@router.post("", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
+def create_conversation(
+    payload: ConversationCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationOut:
+    repo = ChatRepository(db)
+    return repo.create_conversation(
+        title=payload.title,
+        mode=payload.mode,
+        project_id=payload.project_id,
+        user_id=current_user.user_id,
+    )
+
+
+@router.get("", response_model=List[ConversationOut])
+def list_conversations(
+    include_archived: bool = False,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> List[ConversationOut]:
+    repo = ChatRepository(db)
+    return repo.list_conversations(
+        user_id=current_user.user_id,
+        include_archived=include_archived,
+    )
+
+
+@router.get("/{conversation_id}", response_model=ConversationOut)
+def get_conversation(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationOut:
+    repo = ChatRepository(db)
+    conv = repo.get_conversation(conversation_id, user_id=current_user.user_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+@router.patch("/{conversation_id}", response_model=ConversationOut)
+def update_conversation(
+    conversation_id: str,
+    payload: ConversationUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationOut:
+    repo = ChatRepository(db)
+    conv = repo.update_conversation(
+        conversation_id,
+        user_id=current_user.user_id,
+        title=payload.title,
+        archived=payload.archived,
+    )
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+@router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_conversation(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    repo = ChatRepository(db)
+    if not repo.delete_conversation(conversation_id, user_id=current_user.user_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+
+@router.post(
+    "/{conversation_id}/messages",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_message(
+    conversation_id: str,
+    payload: MessageCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageOut:
+    repo = ChatRepository(db)
+    msg = repo.add_message(
+        conversation_id=conversation_id,
+        role=payload.role,
+        content=payload.content,
+        model=payload.model,
+        user_id=current_user.user_id,
+    )
+    if msg is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return msg
+
+
+@router.get("/{conversation_id}/messages", response_model=List[MessageOut])
+def list_messages(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> List[MessageOut]:
+    repo = ChatRepository(db)
+    if repo.get_conversation(conversation_id, user_id=current_user.user_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return repo.list_messages(conversation_id)

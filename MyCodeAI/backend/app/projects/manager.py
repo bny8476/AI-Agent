@@ -1,9 +1,8 @@
-import json
-import uuid
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List, Optional
 
+from backend.app.database.connection import SessionLocal, init_db
+from backend.app.database.repositories.project_repository import ProjectRepository
 from backend.app.models.project import FileNode, ProjectCreate, ProjectResponse
 from backend.app.security.path_validator import PathValidationError, PathValidator
 
@@ -13,53 +12,93 @@ class ProjectNotFoundError(Exception):
 
 
 class ProjectManager:
-    """Manages registered project workspaces."""
+    """Manages registered project workspaces backed by SQLite ProjectRepository."""
 
-    def __init__(self, storage_path: Path | None = None) -> None:
-        default_dir = Path(__file__).resolve().parents[3] / "data" / "projects"
-        self._storage_path = storage_path or (default_dir / "projects.json")
-        self._storage_path.parent.mkdir(parents=True, exist_ok=True)
-        self._projects: Dict[str, ProjectResponse] = {}
-        self._load()
+    def __init__(
+        self,
+        storage_path: Path | None = None,
+        allowed_roots: Optional[List[str | Path]] = None,
+    ) -> None:
+        self._allowed_roots = [Path(r).resolve() for r in (allowed_roots or [])]
+        init_db()
 
-    def _load(self) -> None:
-        if not self._storage_path.exists():
-            return
-        raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
-        for item in raw:
-            proj = ProjectResponse.model_validate(item)
-            self._projects[proj.project_id] = proj
-
-    def _save(self) -> None:
-        data = [p.model_dump(mode="json") for p in self._projects.values()]
-        self._storage_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-    def create_project(self, payload: ProjectCreate) -> ProjectResponse:
-        # Validate workspace exists
+    def create_project(
+        self, payload: ProjectCreate, owner_id: str = "local-user"
+    ) -> ProjectResponse:
+        # Validate workspace exists and is not a restricted system directory
         validator = PathValidator(payload.workspace_path)
-        now = datetime.now(timezone.utc)
-        project = ProjectResponse(
-            project_id=str(uuid.uuid4())[:8],
-            name=payload.name.strip(),
-            workspace_path=str(validator.root),
-            repository=payload.repository,
-            branch=payload.branch,
-            index_status="not_indexed",
-            created_at=now,
-            updated_at=now,
-        )
-        self._projects[project.project_id] = project
-        self._save()
-        return project
+        if self._allowed_roots:
+            allowed = any(
+                validator.root == root or root in validator.root.parents
+                for root in self._allowed_roots
+            )
+            if not allowed:
+                raise PathValidationError(
+                    f"Workspace '{validator.root}' is outside approved workspace roots."
+                )
+        db = SessionLocal()
+        try:
+            row = ProjectRepository(db).create_project(
+                name=payload.name.strip(),
+                workspace_path=str(validator.root),
+                user_id=owner_id,
+            )
+            return ProjectResponse(
+                project_id=row.project_id,
+                owner_id=row.user_id,
+                name=row.name,
+                workspace_path=row.workspace_path,
+                repository=payload.repository,
+                branch=payload.branch,
+                index_status="not_indexed",
+                created_at=row.created_at,
+                updated_at=row.created_at,
+            )
+        finally:
+            db.close()
 
-    def list_projects(self) -> List[ProjectResponse]:
-        return list(self._projects.values())
+    def list_projects(self, owner_id: Optional[str] = None) -> List[ProjectResponse]:
+        db = SessionLocal()
+        try:
+            rows = ProjectRepository(db).list_projects()
+            if owner_id is not None:
+                rows = [r for r in rows if r.user_id == owner_id]
+            return [
+                ProjectResponse(
+                    project_id=r.project_id,
+                    owner_id=r.user_id,
+                    name=r.name,
+                    workspace_path=r.workspace_path,
+                    branch="main",
+                    index_status="not_indexed",
+                    created_at=r.created_at,
+                    updated_at=r.created_at,
+                )
+                for r in rows
+            ]
+        finally:
+            db.close()
 
-    def get_project(self, project_id: str) -> ProjectResponse:
-        project = self._projects.get(project_id)
-        if not project:
-            raise ProjectNotFoundError(f"Project '{project_id}' not found.")
-        return project
+    def get_project(
+        self, project_id: str, owner_id: Optional[str] = None
+    ) -> ProjectResponse:
+        db = SessionLocal()
+        try:
+            row = ProjectRepository(db).get_project(project_id)
+            if row is None or (owner_id is not None and row.user_id != owner_id):
+                raise ProjectNotFoundError(f"Project '{project_id}' not found.")
+            return ProjectResponse(
+                project_id=row.project_id,
+                owner_id=row.user_id,
+                name=row.name,
+                workspace_path=row.workspace_path,
+                branch="main",
+                index_status="not_indexed",
+                created_at=row.created_at,
+                updated_at=row.created_at,
+            )
+        finally:
+            db.close()
 
     def list_files(self, project_id: str, max_depth: int = 4) -> List[FileNode]:
         project = self.get_project(project_id)

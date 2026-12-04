@@ -5,7 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from backend.app.agent.chat_agent import ChatAgent
 from backend.app.api.dependencies import get_llm_provider
+from backend.app.auth.dependencies import get_current_user
 from backend.app.config.settings import Settings, get_settings
+from backend.app.database.models import User
 from backend.app.llm.base import (
     LLMConfigurationError,
     LLMProvider,
@@ -31,6 +33,7 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
+    current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_settings),
     llm: LLMProvider = Depends(get_llm_provider),
 ) -> ChatResponse:

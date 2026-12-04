@@ -110,7 +110,7 @@ export function DocumentPreview({
   };
 
   return (
-    <div className="flex flex-col h-full w-full bg-white dark:bg-[#141414] rounded-[20px] border border-[#ebebeb] dark:border-[#262626] shadow-sm overflow-hidden">
+    <div className="flex flex-col h-full w-full bg-[#f5f5f5] dark:bg-[#0b0b0d] rounded-none border-none shadow-none overflow-hidden">
       {/* Top Header */}
       <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#f0f0f0] dark:border-[#262626] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -321,7 +321,7 @@ export function DocumentPreview({
           className="flex-1 overflow-y-auto px-8 py-7 text-[#1a1a1a] dark:text-[#e5e5e5] selection:bg-[#bfdbfe] selection:text-[#0d0d0d]"
         >
           <div
-            className="max-w-[640px] mx-auto space-y-5 origin-top transition-transform"
+            className="max-w-[680px] mx-auto space-y-5 origin-top transition-transform"
             style={{ transform: `scale(${zoom / 100})` }}
           >
             <h1 className="font-['Manrope:Bold'] font-bold text-[24px] leading-[1.25] text-[#0d0d0d] dark:text-white">

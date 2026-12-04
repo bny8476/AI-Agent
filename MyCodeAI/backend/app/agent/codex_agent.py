@@ -1,16 +1,32 @@
+import json
 from typing import List, Optional
 
+from backend.app.agent.context_builder import ContextBuilder
+from backend.app.agent.tool_registry import ToolRegistry
 from backend.app.config.settings import Settings
 from backend.app.llm.base import ChatMessage, LLMProvider, LLMResponse
 from backend.app.models.chat import ChatMessageSchema
+from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
 
 
 class CodexAgent:
     """Specialized software engineering AI agent (Codex mode)."""
 
-    def __init__(self, settings: Settings, llm: LLMProvider) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        llm: LLMProvider,
+        context_builder: Optional[ContextBuilder] = None,
+        tool_registry: Optional[ToolRegistry] = None,
+        project_manager: Optional[ProjectManager] = None,
+    ) -> None:
         self._settings = settings
         self._llm = llm
+        self._projects = project_manager or ProjectManager()
+        self._tools = tool_registry or ToolRegistry()
+        self._context_builder = context_builder or ContextBuilder(
+            project_manager=self._projects, tool_registry=self._tools
+        )
 
     def _system_prompt(self) -> str:
         prompt_path = self._settings.prompts_dir / "system" / "coding_assistant.txt"
@@ -23,9 +39,50 @@ class CodexAgent:
         message: str,
         history: List[ChatMessageSchema],
         project_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
     ) -> LLMResponse:
         messages: List[ChatMessage] = [ChatMessage(role="system", content=self._system_prompt())]
+        workspace_path: Optional[str] = None
+        if project_id:
+            try:
+                proj = self._projects.get_project(project_id, owner_id=owner_id)
+                workspace_path = proj.workspace_path
+            except ProjectNotFoundError:
+                workspace_path = None
+            project_context = self._context_builder.build(
+                project_id=project_id,
+                query=message,
+                owner_id=owner_id,
+                max_files=self._settings.codex_max_files,
+                max_chars_per_file=self._settings.codex_max_chars_per_file,
+                max_total_chars=self._settings.codex_max_context_chars,
+            )
+            if project_context:
+                messages.append(ChatMessage(role="system", content=project_context))
         for item in history:
             messages.append(ChatMessage(role=item.role, content=item.content))
         messages.append(ChatMessage(role="user", content=message))
+
+        max_calls = max(0, self._settings.codex_max_tool_calls)
+        max_out = self._settings.codex_max_tool_output_chars
+
+        for _ in range(max_calls + 1):
+            response = await self._llm.chat(messages)
+            text = response.content.strip()
+            if not text.startswith("TOOL_CALL:") or not workspace_path:
+                return response
+
+            raw_json = text[len("TOOL_CALL:") :].strip()
+            try:
+                call = json.loads(raw_json)
+                tool_name = str(call["name"])
+                tool_args = dict(call.get("args", {}))
+                result = self._tools.execute(tool_name, workspace_path, **tool_args)
+                result_str = str(result)[:max_out]
+            except Exception as exc:
+                result_str = f"TOOL_ERROR: {exc}"
+
+            messages.append(ChatMessage(role="assistant", content=text))
+            messages.append(ChatMessage(role="user", content=f"TOOL_RESULT: {result_str}"))
+
         return await self._llm.chat(messages)
