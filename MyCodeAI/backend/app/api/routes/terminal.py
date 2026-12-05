@@ -1,0 +1,169 @@
+from datetime import datetime
+from functools import lru_cache
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
+
+from backend.app.auth.dependencies import get_current_user
+from backend.app.config.settings import get_settings
+from backend.app.database.models import User
+from backend.app.projects.manager import ProjectNotFoundError
+from backend.app.terminal.session_manager import (
+    TerminalLimitError,
+    TerminalNotFoundError,
+    TerminalSecurityError,
+    TerminalSessionManager,
+)
+
+router = APIRouter(prefix="/api/terminal", tags=["terminal"])
+
+
+@lru_cache
+def get_terminal_manager() -> TerminalSessionManager:
+    s = get_settings()
+    return TerminalSessionManager(
+        max_sessions_per_user=s.terminal_max_sessions_per_user,
+        max_output_chars=s.terminal_max_output_chars,
+        max_command_length=s.terminal_max_command_length,
+        default_timeout_seconds=s.terminal_default_timeout_seconds,
+        session_ttl_seconds=s.terminal_session_ttl_seconds,
+    )
+
+
+class TerminalSessionCreate(BaseModel):
+    project_id: str
+
+
+class TerminalRunRequest(BaseModel):
+    command: str
+
+
+class TerminalSessionOut(BaseModel):
+    session_id: str
+    project_id: str
+    status: str
+    command: List[str]
+    exit_code: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+@router.post("/sessions", response_model=TerminalSessionOut, status_code=status.HTTP_201_CREATED)
+def create_terminal_session(
+    payload: TerminalSessionCreate,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> TerminalSessionOut:
+    try:
+        s = manager.create_session(owner_id=current_user.user_id, project_id=payload.project_id)
+        return TerminalSessionOut(
+            session_id=s.session_id,
+            project_id=s.project_id,
+            status=s.status,
+            command=s.command,
+            exit_code=s.exit_code,
+            created_at=s.created_at,
+            updated_at=s.updated_at,
+        )
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TerminalLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
+@router.get("/sessions", response_model=List[TerminalSessionOut])
+def list_terminal_sessions(
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> List[TerminalSessionOut]:
+    return [
+        TerminalSessionOut(
+            session_id=s.session_id,
+            project_id=s.project_id,
+            status=s.status,
+            command=s.command,
+            exit_code=s.exit_code,
+            created_at=s.created_at,
+            updated_at=s.updated_at,
+        )
+        for s in manager.list_sessions(owner_id=current_user.user_id)
+    ]
+
+
+@router.post("/sessions/{session_id}/run", response_model=TerminalSessionOut)
+def run_terminal_command(
+    session_id: str,
+    payload: TerminalRunRequest,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> TerminalSessionOut:
+    try:
+        s = manager.run_command(session_id, owner_id=current_user.user_id, command_str=payload.command)
+        return TerminalSessionOut(
+            session_id=s.session_id,
+            project_id=s.project_id,
+            status=s.status,
+            command=s.command,
+            exit_code=s.exit_code,
+            created_at=s.created_at,
+            updated_at=s.updated_at,
+        )
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TerminalSecurityError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except TerminalLimitError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/sessions/{session_id}/output")
+def get_terminal_output(
+    session_id: str,
+    stdout_offset: int = Query(default=0, ge=0),
+    stderr_offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> dict:
+    try:
+        return manager.get_output(
+            session_id,
+            owner_id=current_user.user_id,
+            stdout_offset=stdout_offset,
+            stderr_offset=stderr_offset,
+        )
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/sessions/{session_id}/stop", response_model=TerminalSessionOut)
+def stop_terminal_session(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> TerminalSessionOut:
+    try:
+        s = manager.stop_session(session_id, owner_id=current_user.user_id)
+        return TerminalSessionOut(
+            session_id=s.session_id,
+            project_id=s.project_id,
+            status=s.status,
+            command=s.command,
+            exit_code=s.exit_code,
+            created_at=s.created_at,
+            updated_at=s.updated_at,
+        )
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_terminal_session(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> None:
+    try:
+        manager.close_session(session_id, owner_id=current_user.user_id)
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -38,6 +38,14 @@ def init_db() -> None:
             conn.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR(32) DEFAULT 'user' NOT NULL"))
         if "is_active" not in cols:
             conn.execute(text("ALTER TABLE users ADD COLUMN is_active BOOLEAN DEFAULT 1 NOT NULL"))
+        conv_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(conversations)")).fetchall()
+        }
+        if "pinned" not in conv_cols:
+            conn.execute(
+                text("ALTER TABLE conversations ADD COLUMN pinned BOOLEAN DEFAULT 0 NOT NULL")
+            )
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -1,3 +1,5 @@
+import { getAuthHeaders } from "./auth";
+
 export interface ConversationRecord {
   conversation_id: string;
   project_id: string | null;
@@ -5,6 +7,7 @@ export interface ConversationRecord {
   mode: "chat" | "codex";
   title: string;
   archived: boolean;
+  pinned?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -25,9 +28,17 @@ const API_BASE = RAW_BASE
     : `${RAW_BASE}/api`
   : "/api";
 
+async function parseError(res: Response, fallback: string): Promise<string> {
+  const err = (await res.json().catch(() => ({}))) as { detail?: string };
+  return err.detail ?? `${fallback} (${res.status})`;
+}
+
 export async function listConversations(): Promise<ConversationRecord[]> {
-  const res = await fetch(`${API_BASE}/conversations`);
-  if (!res.ok) throw new Error(`Failed to load conversations (${res.status})`);
+  const res = await fetch(`${API_BASE}/conversations`, {
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load conversations"));
   return res.json() as Promise<ConversationRecord[]>;
 }
 
@@ -38,38 +49,50 @@ export async function createConversation(payload: {
 }): Promise<ConversationRecord> {
   const res = await fetch(`${API_BASE}/conversations`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`Failed to create conversation (${res.status})`);
+  if (!res.ok) throw new Error(await parseError(res, "Failed to create conversation"));
   return res.json() as Promise<ConversationRecord>;
 }
 
 export async function updateConversation(
   conversationId: string,
-  payload: { title?: string; archived?: boolean }
+  payload: { title?: string; archived?: boolean; pinned?: boolean }
 ): Promise<ConversationRecord> {
-  const res = await fetch(`${API_BASE}/conversations/${conversationId}`, {
+  const res = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`Failed to update conversation (${res.status})`);
+  if (!res.ok) throw new Error(await parseError(res, "Failed to update conversation"));
   return res.json() as Promise<ConversationRecord>;
 }
 
 export async function deleteConversation(conversationId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/conversations/${conversationId}`, {
+  const res = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
     method: "DELETE",
+    credentials: "include",
+    headers: getAuthHeaders(),
   });
-  if (!res.ok) throw new Error(`Failed to delete conversation (${res.status})`);
+  if (!res.ok && res.status !== 204) {
+    throw new Error(await parseError(res, "Failed to delete conversation"));
+  }
 }
 
 export async function listConversationMessages(
   conversationId: string
 ): Promise<PersistedMessage[]> {
-  const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages`);
-  if (!res.ok) throw new Error(`Failed to load messages (${res.status})`);
+  const res = await fetch(
+    `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      credentials: "include",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to load messages"));
   return res.json() as Promise<PersistedMessage[]>;
 }
 
@@ -77,11 +100,15 @@ export async function saveConversationMessage(
   conversationId: string,
   payload: { role: "user" | "assistant"; content: string; model?: string }
 ): Promise<PersistedMessage> {
-  const res = await fetch(`${API_BASE}/conversations/${conversationId}/messages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(`Failed to save message (${res.status})`);
+  const res = await fetch(
+    `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to save message"));
   return res.json() as Promise<PersistedMessage>;
 }

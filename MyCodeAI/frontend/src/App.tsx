@@ -23,6 +23,17 @@ import {
   X,
 } from "lucide-react";
 import { ASSETS } from "./assets";
+import { CodexWorkspace } from "./components/CodexIDE/CodexWorkspace";
+import { fetchAuthStatus, logout as logoutAccount } from "./services/auth";
+import {
+  ConversationRecord,
+  createConversation,
+  deleteConversation as deleteBackendConversation,
+  listConversationMessages,
+  listConversations,
+  saveConversationMessage,
+  updateConversation as updateBackendConversation,
+} from "./services/conversations";
 import {
   applyCodexEdit,
   discoverCodexTests,
@@ -110,6 +121,12 @@ export default function App() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [authState, setAuthState] = useState<"loading" | "authenticated" | "unauthenticated">(
+    "loading"
+  );
+  const isAuthenticated = authState === "authenticated";
+  const [chatConversations, setChatConversations] = useState<ConversationRecord[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [upgradeNotice, setUpgradeNotice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -123,6 +140,23 @@ export default function App() {
   const [projectIdByName, setProjectIdByName] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    let active = true;
+    fetchAuthStatus()
+      .then((res) => {
+        if (!active) return;
+        setAuthState(res.authenticated ? "authenticated" : "unauthenticated");
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthState("unauthenticated");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
     listProjects()
       .then((items) => {
         const map: Record<string, string> = {};
@@ -134,8 +168,8 @@ export default function App() {
       .catch(() => {
         // Ignore if not authenticated yet
       });
-  }, []);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  }, [isAuthenticated]);
+
   const [promoDismissed, setPromoDismissed] = useState(false);
   const [authView, setAuthView] = useState<"none" | "signin" | "signup" | "verify" | "otp" | "setup">("none");
   const [pendingEmail, setPendingEmail] = useState("");
@@ -189,14 +223,87 @@ export default function App() {
     }
   }, [modelMenuOpen, agentMenuOpen]);
 
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setChatConversations([]);
+      setActiveChatId(null);
+      setMessages([]);
+      return;
+    }
+    let active = true;
+    listConversations()
+      .then(async (convs) => {
+        if (!active) return;
+        const chatOnly = convs.filter((c) => c.mode === "chat" && !c.archived);
+        setChatConversations(chatOnly);
+        if (chatOnly.length > 0 && !activeChatId) {
+          const first = chatOnly[0];
+          setActiveChatId(first.conversation_id);
+          setSelectedRecent(first.conversation_id);
+          setChatTitle(first.title);
+          const msgs = await listConversationMessages(first.conversation_id);
+          if (!active) return;
+          setMessages(
+            msgs.map((m) => ({
+              id: m.message_id,
+              role: m.role,
+              content: m.content,
+              model: m.model ?? undefined,
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
+
   const handleNewChat = () => {
     setActiveNav("new-chat");
     setSelectedRecent(null);
-    setChatTitle("Title");
+    setActiveChatId(null);
+    setChatTitle("New Chat");
     setMessages([]);
+    setChatError(null);
+    setChatStatus("idle");
     setInputValue("");
     setMobileMenuOpen(false);
     setTimeout(() => textareaRef.current?.focus(), 0);
+    if (isAuthenticated) {
+      void createConversation({ title: "New Chat", mode: "chat" })
+        .then((created) => {
+          setActiveChatId(created.conversation_id);
+          setSelectedRecent(created.conversation_id);
+          setChatConversations((prev) => [created, ...prev]);
+        })
+        .catch((err: unknown) => {
+          setChatError(err instanceof Error ? err.message : "Failed to create conversation.");
+        });
+    }
+  };
+
+  const handleSelectConversation = (conv: ConversationRecord) => {
+    setActiveChatId(conv.conversation_id);
+    setSelectedRecent(conv.conversation_id);
+    setActiveNav("");
+    setChatTitle(conv.title);
+    setChatError(null);
+    setMobileMenuOpen(false);
+    void listConversationMessages(conv.conversation_id)
+      .then((msgs) => {
+        setMessages(
+          msgs.map((m) => ({
+            id: m.message_id,
+            role: m.role,
+            content: m.content,
+            model: m.model ?? undefined,
+          }))
+        );
+      })
+      .catch((err: unknown) => {
+        setChatError(err instanceof Error ? err.message : "Failed to load conversation messages.");
+      });
   };
 
   const handleSelectRecent = (title: string) => {
@@ -536,7 +643,163 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           className="flex flex-col items-start shrink-0 w-full"
           data-node-id="2001:32549"
         >
-          {recentItems.map((item) => {
+          {isAuthenticated ? (
+            chatConversations.length === 0 ? (
+              <div className="px-[12px] py-[6px] text-[13px] text-[#8a8a8a]">
+                No conversations yet
+              </div>
+            ) : (
+              chatConversations.map((conv) => {
+                const isSelected = activeChatId === conv.conversation_id;
+                const isPinned = Boolean(conv.pinned);
+                const isEditing = editingRecentItem === conv.conversation_id;
+                const isMenuOpen = recentMenuItem === conv.conversation_id;
+                return (
+                  <div
+                    key={conv.conversation_id}
+                    className={`group/recent relative flex items-center justify-between gap-1 rounded-[8px] w-full ${
+                      isSelected
+                        ? "bg-white dark:bg-[#1f1f1f] text-[#0d0d0d] dark:text-white"
+                        : "text-[#525252] dark:text-[#a3a3a3]"
+                    }`}
+                  >
+                    {isEditing ? (
+                      <input
+                        type="text"
+                        value={editingRecentName}
+                        autoFocus
+                        onChange={(e) => setEditingRecentName(e.target.value)}
+                        onBlur={() => {
+                          const trimmed = editingRecentName.trim();
+                          if (trimmed && trimmed !== conv.title) {
+                            void updateBackendConversation(conv.conversation_id, {
+                              title: trimmed,
+                            })
+                              .then((updated) => {
+                                setChatConversations((prev) =>
+                                  prev.map((c) =>
+                                    c.conversation_id === updated.conversation_id ? updated : c
+                                  )
+                                );
+                                if (activeChatId === updated.conversation_id) {
+                                  setChatTitle(updated.title);
+                                }
+                              })
+                              .catch(() => {});
+                          }
+                          setEditingRecentItem(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                          if (e.key === "Escape") setEditingRecentItem(null);
+                        }}
+                        className="flex-1 min-w-0 mx-[8px] my-[4px] px-[6px] py-[2px] text-[14px] rounded border border-[#2563eb] bg-white dark:bg-[#1f1f1f] text-[#0d0d0d] dark:text-white outline-none"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectConversation(conv)}
+                        className="flex-1 min-w-0 flex items-center gap-[6px] text-left px-[12px] py-[6px] text-[14px] leading-[22px] tracking-[-0.004em] cursor-pointer"
+                      >
+                        {isPinned && (
+                          <Pin size={12} className="shrink-0 text-[#8a8a8a]" />
+                        )}
+                        <span className="truncate">{conv.title}</span>
+                      </button>
+                    )}
+
+                    {!isEditing && (
+                      <button
+                        type="button"
+                        aria-label="Conversation actions"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRecentMenuItem(isMenuOpen ? null : conv.conversation_id);
+                        }}
+                        className={`px-1.5 py-1 rounded-[6px] text-[#8a8a8a] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer transition-opacity ${
+                          isMenuOpen
+                            ? "opacity-100"
+                            : "opacity-0 group-hover/recent:opacity-100"
+                        }`}
+                      >
+                        <MoreHorizontal size={15} />
+                      </button>
+                    )}
+
+                    {isMenuOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-1 top-[34px] z-30 w-[140px] rounded-[10px] border border-[#e5e5e8] dark:border-[#2a2a32] bg-white dark:bg-[#1f1f1f] p-1 shadow-lg"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecentMenuItem(null);
+                            void updateBackendConversation(conv.conversation_id, {
+                              pinned: !isPinned,
+                            })
+                              .then((updated) => {
+                                setChatConversations((prev) =>
+                                  prev
+                                    .map((c) =>
+                                      c.conversation_id === updated.conversation_id ? updated : c
+                                    )
+                                    .sort(
+                                      (a, b) =>
+                                        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+                                    )
+                                );
+                              })
+                              .catch(() => {});
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-[#374151] dark:text-[#e5e5e5] hover:bg-[#f3f4f6] dark:hover:bg-[#2a2a32] cursor-pointer"
+                        >
+                          <Pin size={14} />
+                          <span>{isPinned ? "Unpin" : "Pin"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecentMenuItem(null);
+                            setEditingRecentItem(conv.conversation_id);
+                            setEditingRecentName(conv.title);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-[#374151] dark:text-[#e5e5e5] hover:bg-[#f3f4f6] dark:hover:bg-[#2a2a32] cursor-pointer"
+                        >
+                          <Pencil size={14} />
+                          <span>Rename</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecentMenuItem(null);
+                            void deleteBackendConversation(conv.conversation_id)
+                              .then(() => {
+                                setChatConversations((prev) =>
+                                  prev.filter((c) => c.conversation_id !== conv.conversation_id)
+                                );
+                                if (activeChatId === conv.conversation_id) {
+                                  setActiveChatId(null);
+                                  setSelectedRecent(null);
+                                  setMessages([]);
+                                  setChatTitle("New Chat");
+                                }
+                              })
+                              .catch(() => {});
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-[#ef4444] hover:bg-[#fef2f2] dark:hover:bg-red-950/30 cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )
+          ) : (
+            recentItems.map((item) => {
             const isSelected = selectedRecent === item;
             const isPinned = pinnedChats.includes(item);
             return (
@@ -717,7 +980,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 )}
               </div>
             );
-          })}
+          }))}
         </div>
       </div>
 
@@ -772,11 +1035,31 @@ setSelectedProjectId(projectIdByName[project] ?? null);
     </div>
   );
 
+  if (authState === "loading") {
+    return (
+      <div className="min-h-screen w-full flex items-center justify-center bg-[#f5f5f5] dark:bg-[#121212] text-sm text-[#6b7280] dark:text-[#9ca3af]">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (authState === "unauthenticated" && authView === "none") {
+    return (
+      <SignInPage
+        onSignIn={() => {
+          setAuthState("authenticated");
+          setAuthView("none");
+        }}
+        onSwitchToSignUp={() => setAuthView("signup")}
+      />
+    );
+  }
+
   if (authView === "signin") {
     return (
       <SignInPage
         onSignIn={() => {
-          setIsAuthenticated(true);
+          setAuthState("authenticated");
           setAuthView("none");
         }}
         onSwitchToSignUp={() => setAuthView("signup")}
@@ -817,10 +1100,57 @@ setSelectedProjectId(projectIdByName[project] ?? null);
       <BusinessSetupPage
         email={pendingEmail}
         onComplete={() => {
-          setIsAuthenticated(true);
+          setAuthState("authenticated");
           setAuthView("none");
         }}
         onBackToSignIn={() => setAuthView("signin")}
+      />
+    );
+  }
+
+  if (appMode === "codex") {
+    return (
+      <CodexWorkspace
+        projectId={selectedProjectId}
+        projectName={selectedProjectName}
+        messages={messages}
+        chatStatus={chatStatus}
+        chatError={chatError}
+        onSwitchToChat={() => setAppMode("chat")}
+        onSendMessage={(text) => {
+          if (chatStatus === "sending" || chatStatus === "receiving") return;
+          const trimmed = text.trim();
+          if (!trimmed) return;
+          const history = messages.map((m) => ({ role: m.role, content: m.content }));
+          setMessages((prev) => [
+            ...prev,
+            { id: `codex-u-${Date.now()}`, role: "user", content: trimmed },
+          ]);
+          setChatError(null);
+          setChatStatus("receiving");
+          void sendChatMessage({
+            message: trimmed,
+            history,
+            mode: "codex",
+            project_id: selectedProjectId,
+          })
+            .then((res) => {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: `codex-a-${Date.now()}`,
+                  role: "assistant",
+                  content: res.reply,
+                  model: res.model,
+                },
+              ]);
+              setChatStatus("completed");
+            })
+            .catch((err: unknown) => {
+              setChatError(err instanceof Error ? err.message : "Codex request failed.");
+              setChatStatus("error");
+            });
+        }}
       />
     );
   }
@@ -1002,6 +1332,10 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 onOpenSettings={() => setShowSettings(true)}
                 onLogout={() => {
                   setShowSettings(false);
+                  void logoutAccount().catch(() => {});
+                  setAuthState("unauthenticated");
+                  setChatConversations([]);
+                  setActiveChatId(null);
                   handleNewChat();
                 }}
               />
@@ -1378,13 +1712,56 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
                         void (async () => {
                           try {
+                            let convId = activeChatId;
+                            if (!convId) {
+                              const initialTitle = userText.slice(0, 48) || "New Chat";
+                              const created = await createConversation({
+                                title: initialTitle,
+                                mode: "chat",
+                              });
+                              convId = created.conversation_id;
+                              setActiveChatId(convId);
+                              setSelectedRecent(convId);
+                              setChatTitle(created.title);
+                              setChatConversations((prev) => [created, ...prev]);
+                            } else {
+                              const currentConv = chatConversations.find(
+                                (c) => c.conversation_id === convId
+                              );
+                              if (currentConv && currentConv.title === "New Chat") {
+                                const newTitle = userText.slice(0, 48) || "New Chat";
+                                void updateBackendConversation(convId, { title: newTitle })
+                                  .then((updated) => {
+                                    setChatTitle(updated.title);
+                                    setChatConversations((prev) =>
+                                      prev.map((c) =>
+                                        c.conversation_id === updated.conversation_id ? updated : c
+                                      )
+                                    );
+                                  })
+                                  .catch(() => {});
+                              }
+                            }
+
+                            await saveConversationMessage(convId, {
+                              role: "user",
+                              content: userText,
+                            });
+
                             setChatStatus("receiving");
                             const res = await sendChatMessage({
                               message: userText,
                               history,
-                              mode: appMode,
-                              project_id: appMode === "codex" ? selectedProjectId : null,
+                              mode: "chat",
+                              project_id: null,
                             });
+
+                            await saveConversationMessage(convId, {
+                              role: "assistant",
+                              content: res.reply,
+                              model: res.model || model,
+                            });
+
                             setMessages((prev) => [
                               ...prev,
                               {
@@ -1433,7 +1810,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           )}
 
           {/* Codex Test Runner Bar */}
-          {appMode === "codex" && selectedProjectId && testDiscovery && (
+          {(appMode as string) === "codex" && selectedProjectId && testDiscovery && (
             <div className="w-full max-w-[960px] rounded-[12px] border border-[#e5e5e5] dark:border-[#262626] bg-white dark:bg-[#141418] px-3 py-2 text-[12.5px] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[#555] dark:text-[#a3a3a3]">
@@ -1561,8 +1938,8 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                   const res = await sendChatMessage({
                     message: userText,
                     history,
-                    mode: appMode,
-                    project_id: appMode === "codex" ? selectedProjectId : null,
+                    mode: "chat",
+                    project_id: null,
                   });
                   setMessages((prev) => [
                     ...prev,

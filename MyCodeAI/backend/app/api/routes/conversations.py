@@ -22,6 +22,7 @@ class ConversationCreate(BaseModel):
 class ConversationUpdate(BaseModel):
     title: Optional[str] = None
     archived: Optional[bool] = None
+    pinned: Optional[bool] = None
 
 
 class ConversationOut(BaseModel):
@@ -33,6 +34,7 @@ class ConversationOut(BaseModel):
     mode: str
     title: str
     archived: bool
+    pinned: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -108,6 +110,7 @@ def update_conversation(
         user_id=current_user.user_id,
         title=payload.title,
         archived=payload.archived,
+        pinned=payload.pinned,
     )
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found")

@@ -53,9 +53,40 @@ def _set_auth_cookie(response: Response, token: str, settings: Settings) -> None
 
 
 @router.get("/status")
-def auth_status(db: Session = Depends(get_db)) -> dict:
+def auth_status(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> dict:
     user_count = db.query(User).count()
-    return {"needs_setup": user_count == 0}
+    token = request.cookies.get("access_token")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:]
+    user_out = None
+    if token:
+        try:
+            from backend.app.auth.security import decode_access_token
+
+            payload = decode_access_token(token, settings)
+            uid = payload.get("sub")
+            if uid:
+                u = db.query(User).filter(User.user_id == uid, User.is_active.is_(True)).first()
+                if u:
+                    user_out = {
+                        "user_id": u.user_id,
+                        "username": u.username,
+                        "email": u.email,
+                        "role": u.role,
+                    }
+        except Exception:
+            user_out = None
+    return {
+        "needs_setup": user_count == 0,
+        "authenticated": user_out is not None,
+        "user": user_out,
+    }
 
 
 @router.post("/setup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)

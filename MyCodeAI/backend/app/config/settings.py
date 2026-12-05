@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     codex_tool_timeout_seconds: int = 15
     codex_max_tool_output_chars: int = 4000
 
+    # Terminal session limits
+    terminal_max_sessions_per_user: int = 3
+    terminal_max_output_chars: int = 32_768
+    terminal_max_command_length: int = 512
+    terminal_default_timeout_seconds: int = 60
+    terminal_session_ttl_seconds: int = 1800
+
     @property
     def approved_root_list(self) -> List[Path]:
         return [

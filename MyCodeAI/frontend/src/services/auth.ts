@@ -29,10 +29,21 @@ export function clearAuthToken(): void {
   inMemoryToken = null;
 }
 
-export async function fetchAuthStatus(): Promise<{ needs_setup: boolean }> {
-  const res = await fetch(`${API_BASE}/auth/status`, { credentials: "include" });
+export async function fetchAuthStatus(): Promise<{
+  needs_setup: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+}> {
+  const res = await fetch(`${API_BASE}/auth/status`, {
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
   if (!res.ok) throw new Error(`Auth status failed (${res.status})`);
-  return res.json() as Promise<{ needs_setup: boolean }>;
+  return res.json() as Promise<{
+    needs_setup: boolean;
+    authenticated: boolean;
+    user: AuthUser | null;
+  }>;
 }
 
 export async function setupAccount(payload: {

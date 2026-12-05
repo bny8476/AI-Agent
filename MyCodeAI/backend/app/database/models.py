@@ -42,6 +42,7 @@ class Conversation(Base):
     mode: Mapped[str] = mapped_column(String(32), default="chat")
     title: Mapped[str] = mapped_column(String(255), default="New Chat")
     archived: Mapped[bool] = mapped_column(default=False)
+    pinned: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

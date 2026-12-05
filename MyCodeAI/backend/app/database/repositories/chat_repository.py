@@ -38,7 +38,7 @@ class ChatRepository:
         query = self._db.query(Conversation).filter(Conversation.user_id == user_id)
         if not include_archived:
             query = query.filter(Conversation.archived.is_(False))
-        return query.order_by(Conversation.updated_at.desc()).all()
+        return query.order_by(Conversation.pinned.desc(), Conversation.updated_at.desc()).all()
 
     def get_conversation(
         self, conversation_id: str, user_id: Optional[str] = None
@@ -57,6 +57,7 @@ class ChatRepository:
         user_id: Optional[str] = None,
         title: Optional[str] = None,
         archived: Optional[bool] = None,
+        pinned: Optional[bool] = None,
     ) -> Optional[Conversation]:
         conv = self.get_conversation(conversation_id, user_id=user_id)
         if conv is None:
@@ -65,6 +66,8 @@ class ChatRepository:
             conv.title = title.strip() or conv.title
         if archived is not None:
             conv.archived = archived
+        if pinned is not None:
+            conv.pinned = pinned
         conv.updated_at = datetime.now(timezone.utc)
         self._db.commit()
         self._db.refresh(conv)
