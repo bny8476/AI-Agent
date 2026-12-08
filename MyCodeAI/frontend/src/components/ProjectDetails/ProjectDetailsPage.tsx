@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { FileText, Folder, Link as LinkIcon, MessageSquare, PlayCircle } from "lucide-react";
-import { AIPrompt } from "../AIPrompt/AIPrompt";
+import { LiquidMultimodalInput } from "../wensity/liquid-multimodal-input";
 import "./ProjectDetailsPage.css";
 
 interface ProjectDetailsPageProps {
@@ -69,9 +69,7 @@ export function ProjectDetailsPage({
       </div>
 
       <div className="project-composer-wrap">
-        <AIPrompt
-          headerText=""
-          popoverSide="bottom"
+        <LiquidMultimodalInput
           placeholder={`Start a new conversation in ${projectName}`}
           onSubmit={(val, model) => onStartConversation(val, model)}
         />

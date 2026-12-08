@@ -48,6 +48,10 @@ def test_user_cannot_list_or_access_another_users_project(tmp_path: Path) -> Non
     ws.mkdir()
     (ws / "main.py").write_text("print('alice')", encoding="utf-8")
 
+    from backend.app.api.dependencies import get_project_manager
+    from backend.app.projects.manager import ProjectManager
+
+    app.dependency_overrides[get_project_manager] = lambda: ProjectManager(allowed_roots=[str(tmp_path)])
     client = TestClient(app)
     created = client.post(
         "/api/projects",
@@ -162,8 +166,12 @@ def test_codex_endpoint_sends_project_context_to_llm(tmp_path: Path) -> None:
     ws.mkdir()
     (ws / "auth.py").write_text("def verify_jwt():\n    return True\n", encoding="utf-8")
 
+    from backend.app.api.dependencies import get_project_manager
+    from backend.app.projects.manager import ProjectManager
+
     recorder = _RecordingLLM()
     app.dependency_overrides[get_llm_provider] = lambda: recorder
+    app.dependency_overrides[get_project_manager] = lambda: ProjectManager(allowed_roots=[str(tmp_path)])
     try:
         client = TestClient(app)
         created = client.post(

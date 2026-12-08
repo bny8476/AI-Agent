@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(Path(__file__).resolve().parents[3] / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -29,6 +29,24 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_max_tokens: int = 2048
     llm_timeout_seconds: int = 60
+    llm_ollama_think: bool = False
+
+    # Web search settings
+    web_search_enabled: bool = True
+    web_search_provider: str = "duckduckgo"
+    web_search_backends: str = "bing,yahoo,duckduckgo"
+    web_search_max_results: int = 5
+    web_search_timeout_seconds: int = 10
+
+    # RAG embedding settings
+    rag_chroma_dir: str = str(Path(__file__).resolve().parents[3] / "data" / "chroma")
+    rag_embedding_base_url: str = "http://localhost:11434"
+    rag_embedding_model: str = "all-minilm"
+    rag_embedding_timeout_seconds: int = 30
+    rag_embedding_batch_size: int = 16
+    rag_top_k: int = 5
+    rag_max_distance: float = 0.72
+    rag_max_context_chars: int = 4000
 
     # Workspace security settings
     approved_workspace_roots: str = ""

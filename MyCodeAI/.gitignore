@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 .pytest_cache/
 .venv/
+backend/.venv313/
 venv/
 
 # Environment
@@ -20,6 +21,7 @@ dist/
 *.db
 *.sqlite
 *.sqlite3
+data/chroma/
 
 # Model artifacts
 models/

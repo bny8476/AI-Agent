@@ -8,3 +8,8 @@ pytest-asyncio>=0.24.0,<1.0.0
 sqlalchemy>=2.0.0,<3.0.0
 argon2-cffi>=23.1.0,<24.0.0
 PyJWT>=2.9.0,<3.0.0
+ddgs==9.16.1
+chromadb==1.5.9
+langchain-text-splitters==1.2.0
+pypdf==7.3.0
+python-docx==1.2.0

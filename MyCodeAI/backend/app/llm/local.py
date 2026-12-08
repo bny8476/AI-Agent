@@ -1,3 +1,4 @@
+import re
 from typing import Any, List
 
 import httpx
@@ -11,6 +12,19 @@ from backend.app.llm.base import (
 )
 
 
+def _extract_final_answer(content: str) -> str:
+    """Safely separate Qwen3 thinking blocks from the final user-facing answer."""
+    if "<think>" in content and "</think>" in content:
+        cleaned = re.sub(r"<think>.*?</think>\s*", "", content, flags=re.DOTALL).strip()
+        if cleaned:
+            return cleaned
+    if "</think>" in content:
+        after = content.rsplit("</think>", 1)[-1].strip()
+        if after:
+            return after
+    return content.strip()
+
+
 class LocalLLMProvider(LLMProvider):
     """Local LLM provider for Ollama."""
 
@@ -19,12 +33,16 @@ class LocalLLMProvider(LLMProvider):
         model: str = "llama3.1",
         base_url: str = "http://localhost:11434",
         temperature: float = 0.2,
+        max_tokens: int = 2048,
         timeout_seconds: int = 60,
+        think: bool = False,
     ) -> None:
         self._model = model
         self._base_url = (base_url or "http://localhost:11434").rstrip("/")
         self._temperature = temperature
+        self._max_tokens = max_tokens
         self._timeout = timeout_seconds
+        self._think = think
 
     @property
     def provider_name(self) -> str:
@@ -39,10 +57,15 @@ class LocalLLMProvider(LLMProvider):
             "model": kwargs.get("model", self._model),
             "messages": [{"role": m.role, "content": m.content} for m in messages],
             "stream": False,
-            "options": {"temperature": kwargs.get("temperature", self._temperature)},
+            "think": kwargs.get("think", self._think),
+            "options": {
+                "temperature": kwargs.get("temperature", self._temperature),
+                "num_predict": kwargs.get("max_tokens", self._max_tokens),
+            },
         }
+        timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 data = response.json()
@@ -53,11 +76,17 @@ class LocalLLMProvider(LLMProvider):
                 "Failed to communicate with local Ollama server."
             ) from exc
 
+        usage = {}
+        if "prompt_eval_count" in data:
+            usage["prompt_tokens"] = data["prompt_eval_count"]
+        if "eval_count" in data:
+            usage["completion_tokens"] = data["eval_count"]
+
         return LLMResponse(
-            content=data["message"]["content"],
+            content=_extract_final_answer(data["message"]["content"]),
             model=data.get("model", self._model),
             provider=self.provider_name,
-            usage={},
+            usage=usage,
         )
 
 

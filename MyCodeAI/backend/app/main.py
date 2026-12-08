@@ -8,6 +8,7 @@ from backend.app.api.routes.chat import router as chat_router
 from backend.app.api.routes.codex import router as codex_router
 from backend.app.api.routes.conversations import router as conversations_router
 from backend.app.api.routes.projects import router as projects_router
+from backend.app.api.routes.rag import router as rag_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.api.routes.terminal import router as terminal_router
 from backend.app.auth.routes import router as auth_router
@@ -55,6 +56,7 @@ def create_app() -> FastAPI:
     app.include_router(codex_router)
     app.include_router(conversations_router)
     app.include_router(projects_router)
+    app.include_router(rag_router)
     app.include_router(search_router)
     app.include_router(terminal_router)
     return app

@@ -1,5 +1,6 @@
 export type ChatRole = "system" | "user" | "assistant";
 export type AppMode = "chat" | "codex";
+export type RagMode = "off" | "documents" | "code" | "all";
 
 export interface ChatMessage {
   role: ChatRole;
@@ -11,6 +12,16 @@ export interface ChatRequest {
   history: ChatMessage[];
   mode?: AppMode;
   project_id?: string | null;
+  web_search?: boolean;
+  rag_mode?: RagMode;
+  rag_document_id?: string | null;
+}
+
+export interface WebSearchSource {
+  title: string;
+  url: string;
+  snippet?: string;
+  source?: string;
 }
 
 export interface ChatResponse {
@@ -19,6 +30,11 @@ export interface ChatResponse {
   provider: string;
   usage: Record<string, unknown>;
   request_id: string;
+  web_search_used?: boolean;
+  sources?: WebSearchSource[];
+  web_search_error?: string | null;
+  rag_used?: boolean;
+  rag_error?: string | null;
 }
 
 export interface HealthResponse {

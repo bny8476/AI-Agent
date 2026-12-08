@@ -41,6 +41,10 @@ def test_terminal_session_lifecycle_and_security(tmp_path: Path) -> None:
     ws = tmp_path / "term_repo"
     ws.mkdir()
 
+    from backend.app.api.dependencies import get_project_manager
+    from backend.app.projects.manager import ProjectManager
+
+    app.dependency_overrides[get_project_manager] = lambda: ProjectManager(allowed_roots=[str(tmp_path)])
     client = TestClient(app)
     proj = client.post(
         "/api/projects",

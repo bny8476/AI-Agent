@@ -17,7 +17,9 @@ def create_llm_provider(settings: Settings) -> LLMProvider:
             model=settings.llm_model,
             base_url=settings.llm_base_url or "http://localhost:11434",
             temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens,
             timeout_seconds=settings.llm_timeout_seconds,
+            think=settings.llm_ollama_think,
         )
 
     if provider == "custom":
