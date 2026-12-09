@@ -39,6 +39,31 @@ def _query_intent_bonus(query: str, text: str) -> float:
     return max(bonus, -0.15)
 
 
+def _implementation_and_scope_adjustment(query: str, text: str, file_path: str) -> float:
+    """Small bounded adjustment preferring method implementations and backend RAG files for backend RAG queries."""
+    q_low = query.lower()
+    fp_low = file_path.lower().replace("\\", "/")
+    adj = 0.0
+
+    backend_rag_terms = (
+        "rag", "chromadb", "embedding", "chunk", "ingestion",
+        "version_registry", "codeloader", "textchunker", "vector_store",
+    )
+    if any(t in q_low for t in backend_rag_terms):
+        if "backend/app/rag/" in fp_low:
+            adj -= 0.08
+        elif fp_low.startswith("frontend/"):
+            adj += 0.10
+
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if "def " in text and len(lines) >= 4 and ("return " in text or "await " in text or "self." in text):
+        adj -= 0.08
+    elif len(lines) <= 3 and text.lstrip().startswith("class ") and "def " not in text:
+        adj += 0.06
+
+    return max(-0.16, min(0.16, adj))
+
+
 class RetrievalError(Exception):
     """Raised when RAG retrieval fails or receives invalid inputs."""
 
@@ -218,7 +243,12 @@ class RAGRetrievalService:
             if _is_import_only_chunk(h.text, lang):
                 import_chunks.append(chunk)
             else:
-                score = h.distance + _query_intent_bonus(cleaned, h.text)
+                fp = str(h.metadata.get("file_path", ""))
+                score = (
+                    h.distance
+                    + _query_intent_bonus(cleaned, h.text)
+                    + _implementation_and_scope_adjustment(cleaned, h.text, fp)
+                )
                 impl_scored.append((score, chunk))
 
         impl_scored.sort(key=lambda item: (item[0], item[1].distance))
@@ -276,10 +306,11 @@ class RAGRetrievalService:
                 )
             )
 
-        # Round-robin selection with deduplication and soft max 2 chunks per file
+        # Round-robin selection with deduplication: first 1 chunk per unique file, then up to 2 per file
         seen_keys: set[tuple[str, Any, Any, Any]] = set()
         file_counts: Dict[str, int] = {}
-        selected: List[tuple[int, RetrievedChunk]] = []
+        selected_primary: List[tuple[int, RetrievedChunk]] = []
+        selected_secondary: List[tuple[int, RetrievedChunk]] = []
         deferred: List[tuple[int, RetrievedChunk]] = []
         max_len = max((len(g) for g in per_subquery), default=0)
 
@@ -298,13 +329,17 @@ class RAGRetrievalService:
                     continue
                 seen_keys.add(key)
                 fpath = str(c.metadata.get("file_path", ""))
-                if file_counts.get(fpath, 0) < 2:
-                    file_counts[fpath] = file_counts.get(fpath, 0) + 1
-                    selected.append((sq_idx, c))
+                count = file_counts.get(fpath, 0)
+                if count == 0:
+                    file_counts[fpath] = 1
+                    selected_primary.append((sq_idx, c))
+                elif count == 1:
+                    file_counts[fpath] = 2
+                    selected_secondary.append((sq_idx, c))
                 else:
                     deferred.append((sq_idx, c))
 
-        ordered = selected + deferred
+        ordered = selected_primary + selected_secondary + deferred
         if not ordered:
             return ""
 
@@ -359,6 +394,13 @@ class RAGRetrievalService:
         top_k: Optional[int] = None,
     ) -> str:
         cleaned = self._validate_query(query)
+        if include_code and project_id is not None and not include_documents:
+            return await self.retrieve_code_context(
+                cleaned,
+                user_id=user_id,
+                project_id=project_id,
+                top_k=top_k,
+            )
         k = top_k if top_k is not None else self._top_k
         q_vec = await self._embed_query(cleaned)
 

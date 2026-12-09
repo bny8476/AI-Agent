@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { LiquidToggle } from "../ui/LiquidToggle";
 import { Bell, CreditCard, KeyRound, Palette, Settings, Shield } from "lucide-react";
 import "./SettingsPage.css";
 import { ThemeSelector } from "./ThemeSelector";
@@ -19,8 +20,10 @@ const SETTINGS_TABS = [
 
 export function SettingsPage({ userName, onClose }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState("general");
-  const [defaultModel, setDefaultModel] = useState("Claude Sonnet 4");
-  const [systemLang, setSystemLang] = useState("English");
+  const [defaultModel, setDefaultModel] = useState("Qwen3-0.6B");
+  const [systemLang, setSystemLang] = useState(
+    () => localStorage.getItem("myai-language") || "English"
+  );
   const [streaming, setStreaming] = useState(true);
   const [followUps, setFollowUps] = useState(true);
   const [saveHistory, setSaveHistory] = useState(true);
@@ -178,14 +181,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Reduce sidebar width for more content space.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={compactSidebar}
-                      onChange={(e) => setCompactSidebar(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={compactSidebar} onChange={setCompactSidebar} />
                 </div>
 
                 <div className="settings-row">
@@ -195,14 +191,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Display text labels alongside navigation icons.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={showSidebarLabels}
-                      onChange={(e) => setShowSidebarLabels(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={showSidebarLabels} onChange={setShowSidebarLabels} />
                 </div>
               </div>
             </section>
@@ -215,14 +204,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                     <div className="settings-row-title">Show Timestamps</div>
                     <div className="settings-row-sub">Display time on each message.</div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={showTimestamps}
-                      onChange={(e) => setShowTimestamps(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={showTimestamps} onChange={setShowTimestamps} />
                 </div>
 
                 <div className="settings-row">
@@ -232,14 +214,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Minimise animations across the interface.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={reduceMotion}
-                      onChange={(e) => setReduceMotion(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={reduceMotion} onChange={setReduceMotion} />
                 </div>
               </div>
             </section>
@@ -261,14 +236,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Get notified when a long-running task finishes.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={emailComplete}
-                      onChange={(e) => setEmailComplete(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={emailComplete} onChange={setEmailComplete} />
                 </div>
 
                 <div className="settings-row">
@@ -278,14 +246,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       A summary of your activity and usage each week.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={weeklyDigest}
-                      onChange={(e) => setWeeklyDigest(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={weeklyDigest} onChange={setWeeklyDigest} />
                 </div>
 
                 <div className="settings-row">
@@ -295,14 +256,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       New features, improvements, and announcements.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={productUpdates}
-                      onChange={(e) => setProductUpdates(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={productUpdates} onChange={setProductUpdates} />
                 </div>
               </div>
             </section>
@@ -317,14 +271,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Progress and completion alerts from your AI agents.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={agentUpdates}
-                      onChange={(e) => setAgentUpdates(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={agentUpdates} onChange={setAgentUpdates} />
                 </div>
 
                 <div className="settings-row">
@@ -334,14 +281,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       When connected apps perform or trigger actions.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={connectorActivity}
-                      onChange={(e) => setConnectorActivity(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={connectorActivity} onChange={setConnectorActivity} />
                 </div>
 
                 <div className="settings-row">
@@ -461,14 +401,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Allow Agentra to learn from your conversations.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={improveAi}
-                      onChange={(e) => setImproveAi(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={improveAi} onChange={setImproveAi} />
                 </div>
 
                 <div className="settings-row">
@@ -478,14 +411,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Help improve the product with anonymous usage data.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={shareAnalytics}
-                      onChange={(e) => setShareAnalytics(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={shareAnalytics} onChange={setShareAnalytics} />
                 </div>
               </div>
 
@@ -656,14 +582,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Show AI responses as they generate, word by word.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={webhook1}
-                      onChange={(e) => setWebhook1(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={webhook1} onChange={setWebhook1} />
                 </div>
                 <div className="settings-row">
                   <div>
@@ -672,14 +591,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Trigger webhook when an agent task completes.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={webhook2}
-                      onChange={(e) => setWebhook2(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={webhook2} onChange={setWebhook2} />
                 </div>
                 <div className="settings-row">
                   <div>
@@ -688,14 +600,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Notify endpoint on failed API requests.
                     </div>
                   </div>
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={webhook3}
-                      onChange={(e) => setWebhook3(e.target.checked)}
-                    />
-                    <span className="toggle-slider" />
-                  </label>
+                  <LiquidToggle checked={webhook3} onChange={setWebhook3} />
                 </div>
               </div>
             </section>
@@ -762,9 +667,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                 value={defaultModel}
                 onChange={(e) => setDefaultModel(e.target.value)}
               >
-                <option value="Claude Sonnet 4">Claude Sonnet 4</option>
-                <option value="GPT-4o">GPT-4o</option>
-                <option value="Gemini 2.5 Pro">Gemini 2.5 Pro</option>
+                <option value="Qwen3-0.6B">Qwen3-0.6B</option>
               </select>
             </div>
 
@@ -776,11 +679,31 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
               <select
                 className="settings-select"
                 value={systemLang}
-                onChange={(e) => setSystemLang(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setSystemLang(next);
+                  localStorage.setItem("myai-language", next);
+                  const langMap: Record<string, string> = {
+                    English: "en",
+                    Tamil: "ta",
+                    Hindi: "hi",
+                    Spanish: "es",
+                    French: "fr",
+                    German: "de",
+                    Japanese: "ja",
+                    Chinese: "zh",
+                  };
+                  document.documentElement.lang = langMap[next] || "en";
+                }}
               >
                 <option value="English">English</option>
+                <option value="Tamil">Tamil</option>
+                <option value="Hindi">Hindi</option>
                 <option value="Spanish">Spanish</option>
                 <option value="French">French</option>
+                <option value="German">German</option>
+                <option value="Japanese">Japanese</option>
+                <option value="Chinese">Chinese</option>
               </select>
             </div>
 
@@ -791,14 +714,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Show AI responses as they generate, word by word.
                 </div>
               </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={streaming}
-                  onChange={(e) => setStreaming(e.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
+              <LiquidToggle checked={streaming} onChange={setStreaming} />
             </div>
 
             <div className="settings-row">
@@ -808,14 +724,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Show suggested follow-up questions after each response.
                 </div>
               </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={followUps}
-                  onChange={(e) => setFollowUps(e.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
+              <LiquidToggle checked={followUps} onChange={setFollowUps} />
             </div>
 
             <div className="settings-row">
@@ -825,14 +734,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Store your conversations for later reference.
                 </div>
               </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={saveHistory}
-                  onChange={(e) => setSaveHistory(e.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
+              <LiquidToggle checked={saveHistory} onChange={setSaveHistory} />
             </div>
 
             <div className="settings-row">
@@ -842,14 +744,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Display sources when the AI searches the web.
                 </div>
               </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  checked={citations}
-                  onChange={(e) => setCitations(e.target.checked)}
-                />
-                <span className="toggle-slider" />
-              </label>
+              <LiquidToggle checked={citations} onChange={setCitations} />
             </div>
           </div>
         </section>

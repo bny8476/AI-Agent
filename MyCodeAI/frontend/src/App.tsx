@@ -136,7 +136,26 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeNav, setActiveNav] = useState<string>("new-chat");
-  const [projects, setProjects] = useState<string[]>(INITIAL_PROJECTS);
+  const [projects, setProjects] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem("myai-projects");
+      if (saved !== null) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return INITIAL_PROJECTS;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("myai-projects", JSON.stringify(projects));
+    } catch {
+      // ignore storage errors
+    }
+  }, [projects]);
   const [selectedRecent, setSelectedRecent] = useState<string | null>(null);
   const [chatTitle, setChatTitle] = useState("Title");
   const [showScrollDown, setShowScrollDown] = useState(false);
@@ -1287,7 +1306,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
       {/* Desktop Sidebar */}
       {sidebarOpen ? (
         <aside
-          className="hidden md:flex bg-[#f5f5f5] flex-col items-start overflow-x-hidden overflow-y-auto p-[8px] shrink-0 w-[285px] h-[calc(100dvh-24px)]"
+          className="hidden md:flex bg-[#f5f5f5] flex-col items-start overflow-x-hidden overflow-y-auto auto-hide-scrollbar p-[8px] shrink-0 w-[285px] h-[calc(100dvh-24px)]"
           data-node-id="2001:32512"
           data-name="Layout/Sidebar"
         >
@@ -1295,7 +1314,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         </aside>
       ) : (
         <aside
-          className="hidden md:flex bg-[#f5f5f5] flex-col items-center gap-3 overflow-y-auto py-3 px-1.5 shrink-0 w-[60px] h-[calc(100dvh-24px)]"
+          className="hidden md:flex bg-[#f5f5f5] flex-col items-center gap-3 overflow-y-auto auto-hide-scrollbar py-3 px-1.5 shrink-0 w-[60px] h-[calc(100dvh-24px)]"
           data-name="Layout/Sidebar"
         >
           <button
@@ -1378,7 +1397,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             className="fixed inset-0 bg-black/20 backdrop-blur-[2px]"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 bg-[#f5f5f5] flex flex-col items-start overflow-y-auto p-[16px] w-[285px] max-w-[85vw] h-full shadow-xl">
+          <aside className="relative z-10 bg-[#f5f5f5] flex flex-col items-start overflow-y-auto auto-hide-scrollbar p-[16px] w-[285px] max-w-[85vw] h-full shadow-xl">
             {sidebarContent}
           </aside>
         </div>
@@ -1561,7 +1580,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                     setShowScrollDown(distFromBottom > 120);
                   }}
-                  className="flex flex-col gap-[16px] flex-1 min-h-0 overflow-y-auto px-2 sm:px-4 pt-1 pb-4"
+                  className="flex flex-col gap-[16px] flex-1 min-h-0 overflow-y-auto auto-hide-scrollbar px-2 sm:px-4 pt-1 pb-4"
                 >
                 {messages.map((msg) => (
                   <div
