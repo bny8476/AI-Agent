@@ -1,8 +1,11 @@
+import asyncio
+import json
 import logging
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
 from backend.app.agent.chat_agent import ChatAgent
 from backend.app.api.dependencies import (
@@ -43,25 +46,14 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
     )
 
 
-@router.post("/chat", response_model=ChatResponse)
-async def chat(
+async def _prepare_chat_context(
     request: ChatRequest,
-    current_user: User = Depends(get_current_user),
-    settings: Settings = Depends(get_settings),
-    llm: LLMProvider = Depends(get_llm_provider),
-    retrieval: RAGRetrievalService = Depends(get_rag_retrieval_service),
-    manager: ProjectManager = Depends(get_project_manager),
-) -> ChatResponse:
-    request_id = str(uuid.uuid4())
-    agent = ChatAgent(settings=settings, llm=llm)
-
-    logger.info(
-        "chat_request request_id=%s provider=%s history_len=%d",
-        request_id,
-        llm.provider_name,
-        len(request.history),
-    )
-
+    current_user: User,
+    settings: Settings,
+    retrieval: RAGRetrievalService,
+    manager: ProjectManager,
+    request_id: str,
+):
     web_search_context = None
     sources = []
     web_search_used = False
@@ -70,7 +62,6 @@ async def chat(
     rag_used = False
     rag_error = None
 
-    t_req = time.perf_counter()
     if request.web_search:
         t_ws = time.perf_counter()
         logger.info("web_search_started request_id=%s", request_id)
@@ -171,6 +162,40 @@ async def chat(
     else:
         retrieved_context = web_search_context or rag_context
 
+    return retrieved_context, sources, web_search_used, web_search_error, rag_used, rag_error
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(
+    request: ChatRequest,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    llm: LLMProvider = Depends(get_llm_provider),
+    retrieval: RAGRetrievalService = Depends(get_rag_retrieval_service),
+    manager: ProjectManager = Depends(get_project_manager),
+) -> ChatResponse:
+    request_id = str(uuid.uuid4())
+    agent = ChatAgent(settings=settings, llm=llm)
+
+    logger.info(
+        "chat_request request_id=%s provider=%s history_len=%d",
+        request_id,
+        llm.provider_name,
+        len(request.history),
+    )
+
+    t_req = time.perf_counter()
+    (
+        retrieved_context,
+        sources,
+        web_search_used,
+        web_search_error,
+        rag_used,
+        rag_error,
+    ) = await _prepare_chat_context(
+        request, current_user, settings, retrieval, manager, request_id
+    )
+
     t_llm = time.perf_counter()
     logger.info(
         "llm_request_started request_id=%s context_chars=%d",
@@ -219,4 +244,84 @@ async def chat(
         web_search_error=web_search_error,
         rag_used=rag_used,
         rag_error=rag_error,
+    )
+
+
+def _sse_event(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    request: ChatRequest,
+    raw_request: Request,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    llm: LLMProvider = Depends(get_llm_provider),
+    retrieval: RAGRetrievalService = Depends(get_rag_retrieval_service),
+    manager: ProjectManager = Depends(get_project_manager),
+) -> StreamingResponse:
+    request_id = str(uuid.uuid4())
+    agent = ChatAgent(settings=settings, llm=llm)
+    (
+        retrieved_context,
+        sources,
+        web_search_used,
+        web_search_error,
+        rag_used,
+        rag_error,
+    ) = await _prepare_chat_context(
+        request, current_user, settings, retrieval, manager, request_id
+    )
+    messages = agent.build_messages(
+        request.message,
+        request.history,
+        retrieved_context=retrieved_context,
+    )
+
+    async def event_generator():
+        yield _sse_event(
+            {
+                "type": "meta",
+                "sources": [s.model_dump() for s in sources],
+                "rag_used": rag_used,
+                "rag_error": rag_error,
+                "web_search_error": web_search_error,
+                "web_search_used": web_search_used,
+                "rag_mode": request.rag_mode,
+                "model": settings.llm_model,
+            }
+        )
+
+        stream_gen = None
+        try:
+            if hasattr(llm, "chat_stream"):
+                stream_gen = llm.chat_stream(messages)  # type: ignore[attr-defined]
+                async for delta in stream_gen:
+                    if await raw_request.is_disconnected():
+                        return
+                    if delta:
+                        yield _sse_event({"type": "delta", "content": delta})
+                yield _sse_event({"type": "done", "model": settings.llm_model})
+            else:
+                result = await agent.run(
+                    request.message,
+                    request.history,
+                    retrieved_context=retrieved_context,
+                )
+                if result.content:
+                    yield _sse_event({"type": "delta", "content": result.content})
+                yield _sse_event({"type": "done", "model": result.model})
+        except asyncio.CancelledError:
+            return
+        except (LLMConfigurationError, LLMTimeoutError, LLMProviderUnavailableError) as exc:
+            yield _sse_event({"type": "error", "detail": str(exc)})
+        finally:
+            if stream_gen is not None and hasattr(stream_gen, "aclose"):
+                await stream_gen.aclose()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

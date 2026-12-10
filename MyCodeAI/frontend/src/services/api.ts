@@ -16,13 +16,17 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return res.json() as Promise<HealthResponse>;
 }
 
-export async function sendChatMessage(payload: ChatRequest): Promise<ChatResponse> {
+export async function sendChatMessage(
+  payload: ChatRequest,
+  signal?: AbortSignal
+): Promise<ChatResponse> {
   const endpoint = payload.mode === "codex" ? "/codex" : "/chat";
   const res = await fetch(`${API_BASE}${endpoint}`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(payload),
+    signal,
   });
 
   if (!res.ok) {
@@ -39,6 +43,101 @@ export async function sendChatMessage(payload: ChatRequest): Promise<ChatRespons
   }
 
   return res.json() as Promise<ChatResponse>;
+}
+
+export interface StreamMetaEvent {
+  sources?: ChatResponse["sources"];
+  rag_used?: boolean;
+  rag_error?: string | null;
+  web_search_error?: string | null;
+  web_search_used?: boolean;
+  rag_mode?: string;
+  model?: string;
+}
+
+export interface StreamCallbacks {
+  onMeta?: (meta: StreamMetaEvent) => void;
+  onDelta?: (content: string) => void;
+  onDone?: (info: { model?: string }) => void;
+  onError?: (detail: string) => void;
+}
+
+export async function sendChatMessageStream(
+  payload: ChatRequest,
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/chat/stream`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as { detail?: string };
+      if (errBody.detail) detail = errBody.detail;
+    } catch {
+      // Ignore JSON parse errors
+    }
+    throw new Error(detail);
+  }
+
+  if (!res.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let receivedDone = false;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+        let evt: Record<string, unknown>;
+        try {
+          evt = JSON.parse(jsonStr) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (evt.type === "meta") {
+          callbacks.onMeta?.(evt as unknown as StreamMetaEvent);
+        } else if (evt.type === "delta" && typeof evt.content === "string") {
+          callbacks.onDelta?.(evt.content);
+        } else if (evt.type === "done") {
+          receivedDone = true;
+          callbacks.onDone?.({ model: typeof evt.model === "string" ? evt.model : undefined });
+        } else if (evt.type === "error") {
+          const detail = typeof evt.detail === "string" ? evt.detail : "Streaming failed.";
+          callbacks.onError?.(detail);
+          throw new Error(detail);
+        }
+      }
+    }
+    if (!receivedDone && !signal?.aborted) {
+      throw new Error("Stream ended unexpectedly before completion.");
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore if already released
+    }
+  }
 }
 
 export interface FileChangeProposal {

@@ -60,12 +60,12 @@
 /* Dark Theme Overrides */
 :root[data-theme="dark"] [data-name="Screen/Chat – Empty State · Immersive · Light"],
 :root[data-theme="dark"] [data-name="Layout/Sidebar"] {
-  background-color: #0b0b0d !important;
+  background-color: var(--surface-nav);
   color: #f9fafb;
 }
 
 :root[data-theme="dark"] [data-name="Chat/Main Content Area"] {
-  background-color: #0b0b0d !important;
+  background-color: var(--surface-main);
   color: #f9fafb;
 }
 
@@ -282,6 +282,23 @@
   }
 }
 
+/* ── Shared Design Tokens ───────────────────────────────── */
+:root {
+  --surface-nav: #0e0e11;
+  --surface-main: #121215;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #f3f4f6;
+  --text-muted: #9ca3af;
+}
+
+:root[data-theme="light"] {
+  --surface-nav: #f7f7f8;
+  --surface-main: #ffffff;
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --text-primary: #0d0d0d;
+  --text-muted: #6b7280;
+}
+
 :root[data-theme="dark"] [data-name="Chat/Input Box"] .shadow-lg div {
   color: #f9fafb !important;
 }
@@ -451,4 +468,21 @@
   .liq-thumb {
     transition-duration: 160ms;
   }
+}
+
+/* ── Shared Design Tokens ───────────────────────────────── */
+:root {
+  --surface-nav: #0e0e11;
+  --surface-main: #121215;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #f3f4f6;
+  --text-muted: #9ca3af;
+}
+
+:root[data-theme="light"] {
+  --surface-nav: #f7f7f8;
+  --surface-main: #ffffff;
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --text-primary: #0d0d0d;
+  --text-muted: #6b7280;
 }

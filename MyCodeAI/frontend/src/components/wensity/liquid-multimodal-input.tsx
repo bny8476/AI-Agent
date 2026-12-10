@@ -58,6 +58,8 @@ export interface LiquidMultimodalInputProps {
   isGenerating?: boolean;
   /** Fired when user clicks Stop while generating */
   onStop?: () => void;
+  /** Incrementing signal to clear internal input value when navigation cancels an edit */
+  clearSignal?: number;
 }
 
 type AttachedFile = { id: string; file: File; preview?: string };
@@ -112,9 +114,11 @@ export function LiquidMultimodalInput({
   ragProjects = [],
   isGenerating = false,
   onStop,
+  clearSignal = 0,
 }: LiquidMultimodalInputProps) {
   const [value, setValue] = React.useState("");
   const [files, setFiles] = React.useState<AttachedFile[]>([]);
+  const [fileError, setFileError] = React.useState<string | null>(null);
   const [dragOver, setDragOver] = React.useState(false);
   const [model, setModel] = React.useState<LiquidModel>(defaultModel);
   const [webSearch, setWebSearch] = React.useState(false);
@@ -145,6 +149,12 @@ export function LiquidMultimodalInput({
   const dragCounter = React.useRef(0);
 
   React.useEffect(() => {
+    if (clearSignal > 0) {
+      setValue("");
+    }
+  }, [clearSignal]);
+
+  React.useEffect(() => {
     if (externalValue !== undefined && externalValue !== "") {
       setValue(externalValue);
       onExternalValueConsumed?.();
@@ -159,13 +169,64 @@ export function LiquidMultimodalInput({
     ta.style.height = Math.min(Math.max(ta.scrollHeight, 30), maxHeight) + "px";
   }, [value, maxHeight]);
 
+  function isFileAccepted(file: File, acceptProp: string): boolean {
+    const rules = acceptProp
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (rules.length === 0) return true;
+
+    const mime = (file.type || "").toLowerCase();
+    const name = file.name.toLowerCase();
+
+    return rules.some((rule) => {
+      if (rule.startsWith(".")) {
+        return name.endsWith(rule);
+      }
+      if (rule.endsWith("/*")) {
+        const prefix = rule.slice(0, -1);
+        if (mime) return mime.startsWith(prefix);
+        if (prefix === "image/") {
+          return /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(name);
+        }
+        if (prefix === "text/") {
+          return /\.(txt|csv|json|xml|html?|css|js|ts|tsx|jsx|py|md|log|yaml|yml)$/.test(name);
+        }
+        return false;
+      }
+      if (mime) return mime === rule;
+      if (rule === "application/pdf") return name.endsWith(".pdf");
+      return false;
+    });
+  }
+
   function addFiles(list: FileList | File[]) {
-    const arr = Array.from(list).map((f) => ({
-      id: crypto.randomUUID(),
-      file: f,
-      preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined,
-    }));
-    setFiles((prev) => [...prev, ...arr]);
+    const incoming = Array.from(list);
+    const valid: File[] = [];
+    const rejected: File[] = [];
+
+    for (const f of incoming) {
+      if (isFileAccepted(f, accept)) {
+        valid.push(f);
+      } else {
+        rejected.push(f);
+      }
+    }
+
+    if (valid.length > 0) {
+      const arr = valid.map((f) => ({
+        id: crypto.randomUUID(),
+        file: f,
+        preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined,
+      }));
+      setFiles((prev) => [...prev, ...arr]);
+    }
+
+    if (rejected.length > 0) {
+      setFileError(`Unsupported file type: ${rejected.map((f) => f.name).join(", ")}`);
+    } else {
+      setFileError(null);
+    }
   }
 
   function removeFile(id: string) {
@@ -265,6 +326,22 @@ export function LiquidMultimodalInput({
 
           <div className="w-full min-w-0 relative z-20">
             <div className="relative grid w-full flex-1">
+              {fileError && (
+                <div
+                  role="alert"
+                  className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[12px] text-rose-700 dark:text-rose-300"
+                >
+                  <span className="truncate">{fileError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setFileError(null)}
+                    aria-label="Dismiss attachment error"
+                    className="shrink-0 rounded p-0.5 hover:bg-rose-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70 cursor-pointer"
+                  >
+                    <IconX size={14} />
+                  </button>
+                </div>
+              )}
               <AnimatePresence initial={false}>
                 {files.length > 0 && (
                   <motion.div
@@ -288,7 +365,7 @@ export function LiquidMultimodalInput({
                           <button
                             type="button"
                             onClick={() => window.open(f.preview, "_blank")}
-                            className="relative h-20 w-20 overflow-hidden rounded-xl border border-black/5 shadow-sm cursor-zoom-in focus:outline-none"
+                            className="relative h-20 w-20 overflow-hidden rounded-xl border border-black/5 shadow-sm cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
                           >
                             <img
                               src={f.preview}
@@ -297,9 +374,9 @@ export function LiquidMultimodalInput({
                             />
                           </button>
                         ) : (
-                          <div className="flex h-14 max-w-[160px] items-center gap-2 rounded-xl border border-black/5 bg-black/5 px-3 shadow-sm">
-                            <IconFileDescription size={20} className="shrink-0 text-slate-400" />
-                            <span className="truncate text-xs font-medium text-slate-700">
+                          <div className="flex h-9 max-w-[150px] items-center gap-1.5 rounded-lg border border-black/5 dark:border-white/10 bg-black/5 dark:bg-white/5 px-2.5 shadow-sm">
+                            <IconFileDescription size={16} className="shrink-0 text-slate-400 dark:text-white/60" />
+                            <span className="truncate text-[11.5px] font-medium text-slate-700 dark:text-white/85">
                               {f.file.name}
                             </span>
                           </div>
@@ -311,7 +388,7 @@ export function LiquidMultimodalInput({
                             removeFile(f.id);
                           }}
                           aria-label={`Remove ${f.file.name}`}
-                          className="absolute -right-2 -top-2 grid h-6 w-6 place-items-center rounded-full bg-slate-800 text-white shadow-md opacity-70 hover:opacity-100"
+                          className="absolute -right-2 -top-2 grid h-6 w-6 place-items-center rounded-full bg-slate-800 text-white shadow-md opacity-70 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
                         >
                           <IconX size={14} stroke={2.5} />
                         </button>
@@ -343,7 +420,7 @@ export function LiquidMultimodalInput({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Attach files"
-                className="grid h-8 w-8 place-items-center rounded-full text-slate-500 dark:text-white/65 cursor-pointer"
+                className="grid h-8 w-8 place-items-center rounded-full text-slate-500 dark:text-white/65 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
               >
                 <IconPaperclip size={18} />
               </button>
@@ -351,7 +428,7 @@ export function LiquidMultimodalInput({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Attach images"
-                className="grid h-8 w-8 place-items-center rounded-full text-slate-500 dark:text-white/65 cursor-pointer"
+                className="grid h-8 w-8 place-items-center rounded-full text-slate-500 dark:text-white/65 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
               >
                 <IconPhoto size={18} />
               </button>
@@ -515,7 +592,7 @@ export function LiquidMultimodalInput({
                   )}
 
                   {ragProjectMissing && (
-                    <span role="alert" className="text-[11px] font-medium text-amber-700">
+                    <span role="alert" className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
                       Select a project for RAG
                     </span>
                   )}
@@ -552,7 +629,7 @@ export function LiquidMultimodalInput({
                 className={cn(
                   "grid h-8 w-8 place-items-center rounded-full transition-all ml-1 shrink-0 cursor-pointer",
                   "bg-[#010101] text-white hover:bg-[#1a1a1a]",
-                  "disabled:bg-slate-200 disabled:text-slate-400"
+                  "disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-white/10 dark:disabled:text-white/30"
                 )}
               >
                 {isGenerating ? (
@@ -571,7 +648,7 @@ export function LiquidMultimodalInput({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.18 }}
-                className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-[28px] bg-white/40 backdrop-blur-[2px]"
+                className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-[28px] bg-white/40 dark:bg-black/50 backdrop-blur-[2px]"
               >
                 <div className="flex items-center gap-2 rounded-full border border-black/10 bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-xl">
                   <IconPaperclip size={16} />

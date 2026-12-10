@@ -54,14 +54,51 @@ def _implementation_and_scope_adjustment(query: str, text: str, file_path: str) 
             adj -= 0.08
         elif fp_low.startswith("frontend/"):
             adj += 0.10
+        elif "backend/app/api/dependencies.py" in fp_low and not any(
+            w in q_low for w in ("dependency", "dependencies", "wiring", "inject", "depends")
+        ):
+            adj += 0.10
 
     lines = [ln for ln in text.splitlines() if ln.strip()]
-    if "def " in text and len(lines) >= 4 and ("return " in text or "await " in text or "self." in text):
-        adj -= 0.08
-    elif len(lines) <= 3 and text.lstrip().startswith("class ") and "def " not in text:
+    has_non_init_def = any(
+        ln.lstrip().startswith(("def ", "async def ")) and not ln.lstrip().startswith("def __init__")
+        for ln in lines
+    )
+    if has_non_init_def and len(lines) >= 4 and ("return " in text or "await " in text or "self." in text):
+        adj -= 0.12
+    elif "def __init__(" in text and not has_non_init_def and "__init__" not in q_low and "constructor" not in q_low:
         adj += 0.06
+    elif len(lines) <= 3 and text.lstrip().startswith("class ") and "def " not in text:
+        adj += 0.10
 
-    return max(-0.16, min(0.16, adj))
+    return max(-0.20, min(0.20, adj))
+
+
+def _classify_subquery_candidate(subquery: str, chunk: "RetrievedChunk") -> int:
+    """Classify candidate into Tier 0 (core impl), Tier 1 (supporting), or Tier 2 (incidental)."""
+    q_low = subquery.lower()
+    fp_low = str(chunk.metadata.get("file_path", "")).lower().replace("\\", "/")
+    text = chunk.text
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+
+    explicit_dep = any(w in q_low for w in ("dependency", "dependencies", "wiring", "inject", "depends"))
+    if "backend/app/api/dependencies.py" in fp_low:
+        return 0 if explicit_dep else 2
+
+    if "backend/app/codebase/languages/" in fp_low and "adapter" not in q_low:
+        return 2
+
+    if "backend/app/rag/retrieval.py" in fp_low and "retriev" not in q_low:
+        return 2
+
+    has_non_init_def = any(
+        ln.lstrip().startswith(("def ", "async def ")) and not ln.lstrip().startswith("def __init__")
+        for ln in lines
+    )
+    if has_non_init_def and len(lines) >= 4:
+        return 0
+
+    return 1
 
 
 class RetrievalError(Exception):
@@ -306,19 +343,27 @@ class RAGRetrievalService:
                 )
             )
 
-        # Round-robin selection with deduplication: first 1 chunk per unique file, then up to 2 per file
+        # Sort each subquery's candidates by (tier, distance) and round-robin select
+        sorted_subqueries: List[List[tuple[int, RetrievedChunk]]] = []
+        for sq, group in zip(subqueries, per_subquery):
+            ranked = sorted(
+                ((_classify_subquery_candidate(sq, c), c) for c in group),
+                key=lambda item: (item[0], item[1].distance),
+            )
+            sorted_subqueries.append(ranked)
+
         seen_keys: set[tuple[str, Any, Any, Any]] = set()
         file_counts: Dict[str, int] = {}
         selected_primary: List[tuple[int, RetrievedChunk]] = []
         selected_secondary: List[tuple[int, RetrievedChunk]] = []
         deferred: List[tuple[int, RetrievedChunk]] = []
-        max_len = max((len(g) for g in per_subquery), default=0)
+        max_len = max((len(g) for g in sorted_subqueries), default=0)
 
         for r in range(max_len):
-            for sq_idx, group in enumerate(per_subquery):
+            for sq_idx, group in enumerate(sorted_subqueries):
                 if r >= len(group):
                     continue
-                c = group[r]
+                tier, c = group[r]
                 key = (
                     project_id,
                     c.metadata.get("file_path"),
@@ -330,7 +375,12 @@ class RAGRetrievalService:
                 seen_keys.add(key)
                 fpath = str(c.metadata.get("file_path", ""))
                 count = file_counts.get(fpath, 0)
-                if count == 0:
+                if tier == 2:
+                    deferred.append((sq_idx, c))
+                elif tier == 0 and count < 2:
+                    file_counts[fpath] = count + 1
+                    selected_primary.append((sq_idx, c))
+                elif count == 0:
                     file_counts[fpath] = 1
                     selected_primary.append((sq_idx, c))
                 elif count == 1:

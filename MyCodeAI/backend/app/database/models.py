@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.database.connection import Base
@@ -61,6 +61,11 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    sources_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    rag_used: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    web_search_used: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    rag_mode: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    rating: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")

@@ -28,7 +28,7 @@ export function ThinkingIndicator({ label = "Thinking" }: ThinkingIndicatorProps
       aria-live="polite"
       className="flex items-center gap-2 py-1.5 text-[13px] text-[#6b7280] dark:text-white/65 select-none"
     >
-      <Sparkles className="size-3.5 text-sky-500 animate-pulse shrink-0" />
+      <Sparkles className="size-3.5 text-sky-500 animate-pulse motion-reduce:animate-none shrink-0" />
       <span className="font-medium">{label}…</span>
       <span className="tabular-nums text-[12px] text-[#9ca3af] dark:text-white/40">
         {seconds}s

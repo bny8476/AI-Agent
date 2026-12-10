@@ -1,5 +1,6 @@
+import json
 import re
-from typing import Any, List
+from typing import Any, AsyncIterator, List
 
 import httpx
 
@@ -51,18 +52,37 @@ class LocalLLMProvider(LLMProvider):
     async def generate(self, prompt: str, **kwargs: Any) -> LLMResponse:
         return await self.chat([ChatMessage(role="user", content=prompt)], **kwargs)
 
-    async def chat(self, messages: List[ChatMessage], **kwargs: Any) -> LLMResponse:
-        url = f"{self._base_url}/api/chat"
-        payload = {
-            "model": kwargs.get("model", self._model),
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": False,
-            "think": kwargs.get("think", self._think),
+    def _build_chat_payload(
+        self, messages: List[ChatMessage], *, stream: bool, **kwargs: Any
+    ) -> dict[str, Any]:
+        model_name = kwargs.get("model", self._model)
+        think_enabled = kwargs.get("think", self._think)
+        serialized_messages = [{"role": m.role, "content": m.content} for m in messages]
+        if "qwen3" in str(model_name).lower() and think_enabled is False:
+            for msg in reversed(serialized_messages):
+                if msg["role"] == "user":
+                    if not msg["content"].rstrip().endswith("/no_think"):
+                        msg["content"] = (
+                            f"{msg['content'].rstrip()}\n/no_think"
+                            if msg["content"].strip()
+                            else "/no_think"
+                        )
+                    break
+
+        return {
+            "model": model_name,
+            "messages": serialized_messages,
+            "stream": stream,
+            "think": think_enabled,
             "options": {
                 "temperature": kwargs.get("temperature", self._temperature),
                 "num_predict": kwargs.get("max_tokens", self._max_tokens),
             },
         }
+
+    async def chat(self, messages: List[ChatMessage], **kwargs: Any) -> LLMResponse:
+        url = f"{self._base_url}/api/chat"
+        payload = self._build_chat_payload(messages, stream=False, **kwargs)
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -82,12 +102,63 @@ class LocalLLMProvider(LLMProvider):
         if "eval_count" in data:
             usage["completion_tokens"] = data["eval_count"]
 
+        final_content = _extract_final_answer(data["message"]["content"])
+        if not final_content.strip():
+            raise LLMProviderUnavailableError("Local Ollama model returned no usable final content.")
+
         return LLMResponse(
-            content=_extract_final_answer(data["message"]["content"]),
+            content=final_content,
             model=data.get("model", self._model),
             provider=self.provider_name,
             usage=usage,
         )
+
+    async def chat_stream(
+        self, messages: List[ChatMessage], **kwargs: Any
+    ) -> AsyncIterator[str]:
+        """Stream assistant content deltas incrementally from Ollama /api/chat."""
+        url = f"{self._base_url}/api/chat"
+        payload = self._build_chat_payload(messages, stream=True, **kwargs)
+        timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
+        completed = False
+
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream("POST", url, json=payload) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        try:
+                            chunk = json.loads(stripped)
+                        except json.JSONDecodeError as exc:
+                            raise LLMProviderUnavailableError(
+                                "Invalid NDJSON chunk from local Ollama server."
+                            ) from exc
+                        if not isinstance(chunk, dict):
+                            raise LLMProviderUnavailableError(
+                                "Unexpected response structure from local Ollama server."
+                            )
+                        message = chunk.get("message")
+                        if isinstance(message, dict):
+                            delta = message.get("content")
+                            if isinstance(delta, str) and delta:
+                                yield delta
+                        if chunk.get("done") is True:
+                            completed = True
+                            break
+        except httpx.TimeoutException as exc:
+            raise LLMTimeoutError("Request to local Ollama server timed out.") from exc
+        except httpx.HTTPError as exc:
+            raise LLMProviderUnavailableError(
+                "Failed to communicate with local Ollama server."
+            ) from exc
+
+        if not completed:
+            raise LLMProviderUnavailableError(
+                "Local Ollama stream terminated before completion."
+            )
 
 
 class MockLLMProvider(LLMProvider):

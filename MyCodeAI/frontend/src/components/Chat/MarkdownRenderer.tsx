@@ -53,13 +53,14 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         <button
           type="button"
           onClick={handleCopy}
-          className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#2a2a32] text-[#d1d5db] cursor-pointer"
+          aria-label={copied ? "Copied code" : "Copy code"}
+          className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[#2a2a32] text-[#d1d5db] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
         >
           {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
           <span>{copied ? "Copied" : "Copy code"}</span>
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-[12.5px] leading-[1.55] font-mono">
+      <pre className="p-3 overflow-x-auto max-h-[420px] overflow-y-auto text-[12.5px] leading-[1.55] font-mono">
         <code>
           {lines.map((line, idx) => (
             <div key={idx}>{highlightLine(line)}</div>
@@ -151,10 +152,11 @@ function renderMarkdownBlocks(markdown: string): React.ReactNode[] {
           : level === 2
             ? "text-[16px] font-semibold mt-2.5 mb-1"
             : "text-[14.5px] font-semibold mt-2 mb-1";
+      const HeadingTag = `h${level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
       nodes.push(
-        <div key={`h-${i}`} className={cls}>
+        <HeadingTag key={`h-${i}`} className={cls}>
           {renderInline(headingMatch[2])}
-        </div>
+        </HeadingTag>
       );
       i++;
       continue;

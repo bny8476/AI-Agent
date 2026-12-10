@@ -17,6 +17,7 @@ import {
   Pencil,
   Pin,
   RefreshCw,
+  Settings,
   Share,
   ThumbsDown,
   ThumbsUp,
@@ -34,6 +35,7 @@ import {
 import { Project } from "./types/project";
 import { MarkdownRenderer } from "./components/Chat/MarkdownRenderer";
 import { MessageActions } from "./components/ui/message-actions";
+import { SourcesPanel } from "./components/ui/sources-panel";
 import { StreamingText } from "./components/ui/streaming-text";
 import { ThinkingIndicator } from "./components/ui/thinking-indicator";
 import { CodexWorkspace } from "./components/CodexIDE/CodexWorkspace";
@@ -51,6 +53,8 @@ import {
   listConversations,
   saveConversationMessage,
   updateConversation as updateBackendConversation,
+  updateMessageFeedback,
+  editConversationMessage,
 } from "./services/conversations";
 import {
   applyCodexEdit,
@@ -58,6 +62,8 @@ import {
   FileChangeProposal,
   runCodexTests,
   sendChatMessage,
+  sendChatMessageStream,
+  StreamMetaEvent,
   TestDiscoveryResult,
   TestRunResult,
 } from "./services/api";
@@ -92,6 +98,8 @@ interface Message {
   sources?: WebSearchSource[];
   webSearchError?: string | null;
   ragUsed?: boolean;
+  rating?: "up" | "down" | null;
+  createdAt?: string;
   ragError?: string | null;
   imageSrc?: string;
   document?: DocumentArtifact;
@@ -101,13 +109,19 @@ interface Message {
   editError?: string;
 }
 
+function formatMessageTime(iso?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
 const NAV_ITEMS = [
   { id: "home", label: "Home", icon: ASSETS.folderRoot },
   { id: "new-chat", label: "New chat", icon: ASSETS.penLine, isVectorInset: true },
   { id: "search", label: "Search", icon: ASSETS.search },
   { id: "tools", label: "Tools", icon: ASSETS.toolCase },
   { id: "projects", label: "Projects", icon: ASSETS.folderOpen },
-  { id: "more", label: "More", icon: ASSETS.moreCircle },
 ] as const;
 
 const INITIAL_PROJECTS = ["AI Chatbot UI Kit", "E-Commerce Redesign"];
@@ -160,7 +174,135 @@ export default function App() {
   const [chatTitle, setChatTitle] = useState("Title");
   const [showScrollDown, setShowScrollDown] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef(0);
+
+  function handleStopGeneration() {
+    activeRequestIdRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setChatStatus("idle");
+  }
+
+  async function runChatTurn(params: {
+    convId: string | null;
+    prompt: string;
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    model?: string;
+    webSearch?: boolean;
+  }) {
+    const requestId = ++activeRequestIdRef.current;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setChatError(null);
+    setChatStatus("sending");
+    const assistantId = `assistant-${Date.now() + 1}`;
+    let addedAssistant = false;
+    let fullReply = "";
+    let streamMeta: StreamMetaEvent = {};
+    let finalModel = params.model || "Qwen3-0.6B";
+
+    try {
+      await sendChatMessageStream(
+        {
+          message: params.prompt,
+          history: params.history,
+          rag_mode: ragMode,
+          rag_document_id:
+            ragMode === "documents" || ragMode === "all" ? ragDocumentId : null,
+          project_id:
+            ragMode === "code" || ragMode === "all" ? ragProjectId : null,
+          web_search: Boolean(params.webSearch),
+        },
+        {
+          onMeta: (meta) => {
+            if (activeRequestIdRef.current !== requestId) return;
+            streamMeta = meta;
+            if (meta.model) finalModel = meta.model;
+          },
+          onDelta: (delta) => {
+            if (activeRequestIdRef.current !== requestId) return;
+            fullReply += delta;
+            if (!addedAssistant) {
+              addedAssistant = true;
+              setChatStatus("receiving");
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: assistantId,
+                  role: "assistant",
+                  content: fullReply,
+                  model: finalModel,
+                  sources: streamMeta.web_search_used ? streamMeta.sources : undefined,
+                  webSearchError: streamMeta.web_search_error ?? undefined,
+                  ragUsed: streamMeta.rag_used,
+                  ragError: streamMeta.rag_error ?? undefined,
+                  createdAt: new Date().toISOString(),
+                },
+              ]);
+            } else {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, content: fullReply } : m))
+              );
+            }
+          },
+          onDone: (info) => {
+            if (info.model) finalModel = info.model;
+          },
+        },
+        controller.signal
+      );
+
+      if (activeRequestIdRef.current !== requestId) return;
+
+      if (params.convId && fullReply) {
+        const saved = await saveConversationMessage(params.convId, {
+          role: "assistant",
+          content: fullReply,
+          model: finalModel,
+          sources:
+            streamMeta.sources && streamMeta.sources.length > 0
+              ? streamMeta.sources
+              : undefined,
+          rag_used: Boolean(streamMeta.rag_used),
+          web_search_used: Boolean(params.webSearch),
+          rag_mode: ragMode !== "off" ? ragMode : undefined,
+        });
+        if (activeRequestIdRef.current === requestId) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, id: saved.message_id, createdAt: saved.created_at }
+                : m
+            )
+          );
+        }
+      }
+    } catch (err) {
+      if (addedAssistant) {
+        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+      }
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      if (activeRequestIdRef.current === requestId) {
+        setChatError(
+          err instanceof Error ? err.message : "Failed to generate response"
+        );
+      }
+    } finally {
+      if (activeRequestIdRef.current === requestId) {
+        abortControllerRef.current = null;
+        setChatStatus("idle");
+      }
+    }
+  }
   const [inputValue, setInputValue] = useState("");
+  const [isEditingPrompt, setIsEditingPrompt] = useState(false);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [composerClearSignal, setComposerClearSignal] = useState(0);
   const [selectedModel] = useState(MODELS[0]);
   const [selectedAgent] = useState(AGENTS[0]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -363,6 +505,10 @@ export default function App() {
               role: m.role,
               content: m.content,
               model: m.model ?? undefined,
+              sources: m.sources ?? undefined,
+              ragUsed: m.rag_used ?? undefined,
+              rating: m.rating ?? undefined,
+              createdAt: m.created_at ?? undefined,
             }))
           );
         } else if (savedId) {
@@ -386,6 +532,11 @@ export default function App() {
     setChatError(null);
     setChatStatus("idle");
     setInputValue("");
+    if (isEditingPrompt) {
+      setComposerClearSignal((n) => n + 1);
+      setIsEditingPrompt(false);
+    }
+    setEditingMessageId(null);
     setMobileMenuOpen(false);
     setTimeout(() => textareaRef.current?.focus(), 0);
     if (isAuthenticated) {
@@ -401,25 +552,42 @@ export default function App() {
     }
   };
 
+  const conversationLoadIdRef = useRef(0);
+
   const handleSelectConversation = (conv: ConversationRecord) => {
+    const loadId = ++conversationLoadIdRef.current;
+    if (conv.conversation_id !== activeChatId) {
+      setMessages([]);
+    }
     setActiveChatId(conv.conversation_id);
     setSelectedRecent(conv.conversation_id);
     setActiveNav("");
     setChatTitle(conv.title);
     setChatError(null);
+    if (isEditingPrompt) {
+      setComposerClearSignal((n) => n + 1);
+      setIsEditingPrompt(false);
+    }
+    setEditingMessageId(null);
     setMobileMenuOpen(false);
     void listConversationMessages(conv.conversation_id)
       .then((msgs) => {
+        if (conversationLoadIdRef.current !== loadId) return;
         setMessages(
           msgs.map((m) => ({
             id: m.message_id,
             role: m.role,
             content: m.content,
             model: m.model ?? undefined,
+            sources: m.sources ?? undefined,
+            ragUsed: m.rag_used ?? undefined,
+            rating: m.rating ?? undefined,
+            createdAt: m.created_at ?? undefined,
           }))
         );
       })
       .catch((err: unknown) => {
+        if (conversationLoadIdRef.current !== loadId) return;
         setChatError(err instanceof Error ? err.message : "Failed to load conversation messages.");
       });
   };
@@ -461,7 +629,7 @@ export default function App() {
 
   const sidebarContent = (
     <div
-      className="flex flex-col gap-[10px] items-start w-full"
+      className="flex flex-col gap-[10px] items-start w-full h-full min-h-0"
       data-node-id="2001:32513"
       data-name="Container"
     >
@@ -490,7 +658,7 @@ export default function App() {
             />
           </div>
           <span
-            className="font-['Manrope:SemiBold'] font-semibold text-[#0d0d0d] text-[17px] leading-normal whitespace-nowrap"
+            className="font-['Manrope:SemiBold'] font-semibold text-[#0d0d0d] dark:text-white text-[15px] tracking-tight leading-normal whitespace-nowrap"
             data-node-id="2001:32517"
           >
             {appMode === "codex" ? "Codex" : "Agentra"}
@@ -501,7 +669,7 @@ export default function App() {
         {brandMenuOpen && (
           <div
             data-name="Profile/Dropdown"
-            className="absolute left-0 top-[50px] z-40 w-[230px] rounded-[14px] border border-[#ececec] bg-white p-1.5 shadow-lg"
+            className="absolute left-0 top-[50px] z-40 w-[230px] rounded-[14px] border border-[var(--border-subtle)] bg-white dark:bg-[#18181b] p-1.5 shadow-lg"
           >
             <button
               type="button"
@@ -576,10 +744,6 @@ export default function App() {
                   setActiveNav("projects");
                   setCreateProjectOpen(true);
                   setMobileMenuOpen(false);
-                } else if (item.id === "more") {
-                  setActiveNav("more");
-                  setShowSettings(true);
-                  setMobileMenuOpen(false);
                 } else {
                   setShowSettings(false);
                   setActiveNav(item.id);
@@ -616,6 +780,7 @@ export default function App() {
         })}
       </nav>
 
+      <div className="flex-1 min-h-0 w-full overflow-y-auto auto-hide-scrollbar flex flex-col gap-[10px]">
       {/* Projects Section */}
       <div
         className="flex flex-col items-center shrink-0 w-full"
@@ -1153,8 +1318,31 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         </div>
       )}
 
+      </div>
+
       {isAuthenticated && (
-        <div className="mt-auto w-full shrink-0 pt-2">
+        <div className="mt-auto w-full shrink-0 pt-2 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-col gap-1.5">
+          {upgradeNotice && (
+            <div className="rounded-lg border border-black/10 dark:border-white/15 bg-white dark:bg-[#18181b] px-2.5 py-2 text-[11.5px] text-[#0d0d0d] dark:text-white/85">
+              Agentra Pro unlocks unlimited agents &amp; priority access.
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveNav("settings");
+              setShowSettings(true);
+              setMobileMenuOpen(false);
+            }}
+            className={`flex w-full items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] font-medium transition-colors cursor-pointer ${
+              showSettings || activeNav === "settings"
+                ? "bg-black/[0.07] dark:bg-white/[0.1] text-[#0d0d0d] dark:text-white"
+                : "text-[#0d0d0d]/80 dark:text-white/80 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+            }`}
+          >
+            <Settings className="size-4 shrink-0" />
+            <span>Settings</span>
+          </button>
           <button
             type="button"
             onClick={() => setUpgradeNotice((prev) => !prev)}
@@ -1306,7 +1494,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
       {/* Desktop Sidebar */}
       {sidebarOpen ? (
         <aside
-          className="hidden md:flex bg-[#f5f5f5] flex-col items-start overflow-x-hidden overflow-y-auto auto-hide-scrollbar p-[8px] shrink-0 w-[285px] h-[calc(100dvh-24px)]"
+          className="hidden md:flex bg-[#f7f7f8] dark:bg-[#0e0e11] border-r border-black/[0.06] dark:border-white/[0.08] flex-col items-start overflow-hidden min-h-0 px-2.5 py-2 shrink-0 w-[264px] h-[calc(100dvh-24px)]"
           data-node-id="2001:32512"
           data-name="Layout/Sidebar"
         >
@@ -1314,7 +1502,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         </aside>
       ) : (
         <aside
-          className="hidden md:flex bg-[#f5f5f5] flex-col items-center gap-3 overflow-y-auto auto-hide-scrollbar py-3 px-1.5 shrink-0 w-[60px] h-[calc(100dvh-24px)]"
+          className="hidden md:flex bg-[#f7f7f8] dark:bg-[#0e0e11] border-r border-black/[0.06] dark:border-white/[0.08] flex-col items-center gap-2.5 overflow-y-auto auto-hide-scrollbar py-2.5 px-1.5 shrink-0 w-[58px] h-[calc(100dvh-24px)]"
           data-name="Layout/Sidebar"
         >
           <button
@@ -1347,17 +1535,16 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                     } else if (item.id === "projects") {
                       setActiveNav("projects");
                       setCreateProjectOpen(true);
-                    } else if (item.id === "more") {
-                      setActiveNav("more");
-                      setShowSettings(true);
                     } else {
                       setShowSettings(false);
                       setSelectedProjectName(null);
                       setActiveNav(item.id);
                     }
                   }}
-                  className={`flex items-center justify-center size-[38px] rounded-[10px] transition-colors cursor-pointer ${
-                    isActive ? "bg-white shadow-xs" : "hover:bg-white/60"
+                  className={`flex items-center justify-center size-[36px] rounded-lg transition-colors cursor-pointer ${
+                    isActive
+                      ? "bg-black/[0.07] dark:bg-white/[0.1]"
+                      : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                   }`}
                 >
                   <img alt={item.label} className="size-[20px]" src={item.icon} />
@@ -1387,6 +1574,23 @@ setSelectedProjectId(projectIdByName[project] ?? null);
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => {
+              setActiveNav("settings");
+              setShowSettings(true);
+            }}
+            className={`mt-auto flex items-center justify-center size-[36px] rounded-lg transition-colors cursor-pointer shrink-0 ${
+              showSettings || activeNav === "settings"
+                ? "bg-black/[0.07] dark:bg-white/[0.1] text-[#0d0d0d] dark:text-white"
+                : "text-[#0d0d0d]/75 dark:text-white/75 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+            }`}
+          >
+            <Settings className="size-[18px]" />
+          </button>
         </aside>
       )}
 
@@ -1397,7 +1601,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             className="fixed inset-0 bg-black/20 backdrop-blur-[2px]"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 bg-[#f5f5f5] flex flex-col items-start overflow-y-auto auto-hide-scrollbar p-[16px] w-[285px] max-w-[85vw] h-full shadow-xl">
+          <aside className="relative z-10 bg-[var(--surface-nav)] flex flex-col items-start overflow-y-auto auto-hide-scrollbar p-[16px] w-[285px] max-w-[85vw] h-full shadow-xl">
             {sidebarContent}
           </aside>
         </div>
@@ -1405,7 +1609,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
       {/* Main Content Area */}
       <main
-        className={`bg-[#f5f5f5] flex flex-1 flex-col items-center justify-between min-w-0 overflow-hidden relative ${
+        className={`bg-[var(--surface-main)] flex flex-1 flex-col items-center justify-between min-w-0 overflow-hidden relative ${
           activeDocument ? "p-0" : "p-[12px]"
         }`}
         data-node-id="2001:30104"
@@ -1487,7 +1691,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
           {upgradeNotice && (
             <div className="self-end mr-[7px] mt-[4px] bg-[#0d0d0d] text-white text-[12px] font-['Manrope:Medium'] px-[12px] py-[6px] rounded-[12px] shadow-md">
-              Agentra Pro unlocks unlimited agents & priority Claude Opus 4 access.
+              Agentra Pro unlocks priority access.
             </div>
           )}
         </header>
@@ -1524,7 +1728,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           </div>
         ) : (
         <div
-          className="flex flex-col gap-3 items-center justify-between relative z-10 w-full flex-1 min-h-0 overflow-hidden pt-1 pb-2"
+          className="flex flex-col gap-2 items-center justify-between relative z-10 w-full flex-1 min-h-0 overflow-hidden pt-0 pb-1.5"
           data-node-id="2001:30107"
           data-name="Chat/Welcome + Input Group"
         >
@@ -1545,13 +1749,13 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                     className="font-['Manrope:Bold'] font-bold text-[#0d0d0d] text-[34px] sm:text-[48px] leading-[42px] sm:leading-[57px] text-center max-w-[510px]"
                     data-node-id="2001:30112"
                   >
-                    Hello! What can I help you with?
+                    How can I help?
                   </h2>
                   <p
                     className="font-['Manrope:SemiBold'] font-semibold text-[#8a8a8a] text-[16px] sm:text-[20px] leading-[22px] sm:leading-[25px] text-center"
                     data-node-id="2001:30113"
                   >
-                    Ask me anything, or pick a prompt to get started.
+                    Ask a question or choose a prompt below.
                   </p>
                 </div>
               </div>
@@ -1730,58 +1934,78 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                           !(
                             chatStatus === "receiving" &&
                             msg.id === messages[messages.length - 1]?.id
-                          ) && <MessageActions content={msg.content} />}
+                          ) && (
+                            <div className="flex items-center gap-2">
+                              <MessageActions
+                              content={msg.content}
+                              initialRating={msg.rating ?? null}
+                              onRate={async (next) => {
+                                if (!activeChatId || msg.id.startsWith("assistant-")) return;
+                                await updateMessageFeedback(activeChatId, msg.id, next);
+                                setMessages((prev) =>
+                                  prev.map((m) => (m.id === msg.id ? { ...m, rating: next } : m))
+                                );
+                              }}
+                              onRegenerate={() => {
+                                if (chatStatus === "sending" || chatStatus === "receiving") return;
+                                const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                                if (msgIdx === -1) return;
+                                let userIdx = -1;
+                                for (let j = msgIdx - 1; j >= 0; j--) {
+                                  if (messages[j].role === "user") {
+                                    userIdx = j;
+                                    break;
+                                  }
+                                }
+                                if (userIdx === -1) return;
+                                const targetPrompt = messages[userIdx].content;
+                                const priorHistory = messages
+                                  .slice(0, userIdx)
+                                  .map((m) => ({ role: m.role, content: m.content }));
+                                setMessages((prev) => prev.slice(0, userIdx + 1));
+                                void runChatTurn({
+                                  convId: activeChatId,
+                                  prompt: targetPrompt,
+                                  history: priorHistory,
+                                  model: msg.model,
+                                });
+                              }}
+                            />
+                              {formatMessageTime(msg.createdAt) && (
+                                <span className="text-[11px] tabular-nums text-[#9ca3af] dark:text-white/40 select-none pt-1">
+                                  {formatMessageTime(msg.createdAt)}
+                                </span>
+                              )}
+                            </div>
+                          )}
 
                         {msg.role === "user" && (
-                          <div className="flex items-center gap-1 text-[#8a8a8a] opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pr-1">
+                          <div className="flex items-center justify-end gap-2 pr-1">
+                            {formatMessageTime(msg.createdAt) && (
+                              <span className="text-[11px] tabular-nums text-[#9ca3af] dark:text-white/40 select-none">
+                                {formatMessageTime(msg.createdAt)}
+                              </span>
+                            )}
+                            <div className="flex items-center gap-1 text-[#8a8a8a] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
                             <button
                               type="button"
                               title="Retry"
                               aria-label="Retry prompt"
                               onClick={() => {
                                 if (chatStatus === "sending" || chatStatus === "receiving") return;
+                                const idx = messages.findIndex((m) => m.id === msg.id);
+                                const priorHistory = (idx !== -1 ? messages.slice(0, idx) : []).map(
+                                  (m) => ({ role: m.role, content: m.content })
+                                );
                                 setMessages((prev) => {
-                                  const idx = prev.findIndex((m) => m.id === msg.id);
-                                  return idx !== -1 ? prev.slice(0, idx + 1) : prev;
+                                  const pos = prev.findIndex((m) => m.id === msg.id);
+                                  return pos !== -1 ? prev.slice(0, pos + 1) : prev;
                                 });
-                                setChatError(null);
-                                setChatStatus("sending");
-                                void (async () => {
-                                  try {
-                                    const res = await sendChatMessage({
-                                      message: msg.content,
-                                      history: messages
-                                        .slice(0, messages.findIndex((m) => m.id === msg.id))
-                                        .map((m) => ({ role: m.role, content: m.content })),
-                                      rag_mode: ragMode,
-                                      rag_document_id: ragDocumentId,
-                                      project_id: ragProjectId,
-                                    });
-                                    if (activeChatId) {
-                                      await saveConversationMessage(activeChatId, {
-                                        role: "assistant",
-                                        content: res.reply,
-                                        model: res.model || "Qwen3-0.6B",
-                                      });
-                                    }
-                                    setMessages((prev) => [
-                                      ...prev,
-                                      {
-                                        id: `assistant-${Date.now()}`,
-                                        role: "assistant",
-                                        content: res.reply,
-                                        model: res.model,
-                                        ragUsed: res.rag_used,
-                                        ragError: res.rag_error ?? undefined,
-                                        sources: res.sources,
-                                      },
-                                    ]);
-                                    setChatStatus("idle");
-                                  } catch (err) {
-                                    setChatError(err instanceof Error ? err.message : "Failed to retry message");
-                                    setChatStatus("idle");
-                                  }
-                                })();
+                                void runChatTurn({
+                                  convId: activeChatId,
+                                  prompt: msg.content,
+                                  history: priorHistory,
+                                });
                               }}
                               className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 hover:text-[#0d0d0d] dark:hover:text-white transition-colors cursor-pointer"
                             >
@@ -1800,11 +2024,16 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                               type="button"
                               title="Edit"
                               aria-label="Edit prompt"
-                              onClick={() => setInputValue(msg.content)}
+                              onClick={() => {
+                                setIsEditingPrompt(true);
+                                setEditingMessageId(msg.id);
+                                setInputValue(msg.content);
+                              }}
                               className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 hover:text-[#0d0d0d] dark:hover:text-white transition-colors cursor-pointer"
                             >
                               <Pencil className="size-3.5" />
                             </button>
+                            </div>
                           </div>
                         )}
 
@@ -1814,42 +2043,11 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                           </div>
                         )}
 
-                        {msg.ragUsed && (
-                          <div className="text-[11px] text-black/50 dark:text-white/50">
-                            Local context used
-                          </div>
-                        )}
-
-                        {msg.ragError && (
-                          <div className="rounded-[10px] border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[12px] text-amber-700 dark:text-amber-300">
-                            {msg.ragError}
-                          </div>
-                        )}
-
-                        {msg.sources && msg.sources.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-0.5">
-                            {Array.from(
-                              new Map(msg.sources.map((s) => [s.url, s])).values()
-                            ).map((src) => (
-                              <a
-                                key={src.url}
-                                href={src.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded-full border border-[#e5e5e8] dark:border-[#2a2a32] bg-white dark:bg-[#1a1a20] px-2.5 py-1 text-[11.5px] text-[#374151] dark:text-[#d1d5db] hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                              >
-                                <span className="font-medium truncate max-w-[180px]">
-                                  {src.title || src.source || src.url}
-                                </span>
-                                {src.source && (
-                                  <span className="text-[10.5px] text-[#9ca3af]">
-                                    ({src.source})
-                                  </span>
-                                )}
-                              </a>
-                            ))}
-                          </div>
-                        )}
+                        <SourcesPanel
+                          sources={msg.sources}
+                          ragUsed={msg.ragUsed}
+                          ragError={msg.ragError}
+                        />
 
                         {msg.editProposals && msg.editProposals.length > 0 && (
                           <div className="rounded-[12px] border border-[#e5e5e5] dark:border-[#2e2e36] bg-white dark:bg-[#16161a] p-3 space-y-2.5 text-[12.5px]">
@@ -1990,7 +2188,15 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                       />
                     </div>
                     <ThinkingIndicator
-                      label={ragMode !== "off" ? "Searching context & thinking" : "Thinking"}
+                      label={
+                        messages[messages.length - 1]?.webSearch && ragMode !== "off"
+                          ? "Searching the web & local context"
+                          : messages[messages.length - 1]?.webSearch
+                            ? "Searching the web & thinking"
+                            : ragMode !== "off"
+                              ? "Searching context & thinking"
+                              : "Thinking"
+                      }
                     />
                   </div>
                 )}
@@ -2015,10 +2221,44 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
                 {activeDocument && (
                   <div className="shrink-0 pt-2">
-                    <LiquidInputErrorBoundary>
+                    {editingMessageId && (
+                      <div className="mb-1.5 flex items-center justify-between px-3 py-1 rounded-lg bg-black/5 dark:bg-white/5 text-[12px] text-[#6b7280] dark:text-white/65">
+                        <span>Editing message</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMessageId(null);
+                            setIsEditingPrompt(false);
+                            setInputValue("");
+                            setComposerClearSignal((n) => n + 1);
+                          }}
+                          className="font-medium text-[#0d0d0d] dark:text-white hover:underline cursor-pointer"
+                        >
+                          Cancel edit
+                        </button>
+                      </div>
+                    )}
+                    {editingMessageId && (
+                <div className="w-full max-w-3xl mb-1.5 flex items-center justify-between px-3 py-1 rounded-lg bg-black/5 dark:bg-white/5 text-[12px] text-[#6b7280] dark:text-white/65">
+                  <span>Editing message</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMessageId(null);
+                      setIsEditingPrompt(false);
+                      setInputValue("");
+                      setComposerClearSignal((n) => n + 1);
+                    }}
+                    className="font-medium text-[#0d0d0d] dark:text-white hover:underline cursor-pointer"
+                  >
+                    Cancel edit
+                  </button>
+                </div>
+              )}
+              <LiquidInputErrorBoundary>
                       <LiquidMultimodalInput
                       isGenerating={chatStatus === "sending" || chatStatus === "receiving"}
-                      onStop={() => setChatStatus("idle")}
+                      onStop={handleStopGeneration}
                       ragMode={ragMode}
                       onRagModeChange={setRagMode}
                       ragDocumentId={ragDocumentId}
@@ -2031,7 +2271,9 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                       onDeleteRagDocument={handleDeleteRagDocument}
                       externalValue={inputValue}
                       onExternalValueConsumed={() => setInputValue("")}
+                      clearSignal={composerClearSignal}
                       onSubmit={(val, model, opts) => {
+                        setIsEditingPrompt(false);
                         if (chatStatus === "sending" || chatStatus === "receiving") return;
                         const trimmed = val.trim();
                         if (!trimmed && opts.files.length === 0) return;
@@ -2039,6 +2281,46 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                         const userText = opts.files.length
                           ? `${val ? val + "\n" : ""}[Attached: ${opts.files.map((f) => f.name).join(", ")}]`
                           : val;
+
+                        if (editingMessageId) {
+                          const editIdx = messages.findIndex((m) => m.id === editingMessageId);
+                          if (editIdx !== -1) {
+                            const priorHistory = messages.slice(0, editIdx).map((m) => ({
+                              role: m.role,
+                              content: m.content,
+                            }));
+                            void (async () => {
+                              if (activeChatId && !editingMessageId.startsWith("user-")) {
+                                try {
+                                  await editConversationMessage(activeChatId, editingMessageId, userText);
+                                } catch (err: unknown) {
+                                  setChatError(
+                                    err instanceof Error ? err.message : "Failed to edit message."
+                                  );
+                                  return;
+                                }
+                              }
+                              setEditingMessageId(null);
+                              setIsEditingPrompt(false);
+                              setMessages((prev) =>
+                                prev.slice(0, editIdx + 1).map((m, i) =>
+                                  i === editIdx
+                                    ? { ...m, content: userText, webSearch: Boolean(opts.webSearch) }
+                                    : m
+                                )
+                              );
+                              void runChatTurn({
+                                convId: activeChatId,
+                                prompt: userText,
+                                history: priorHistory,
+                                model,
+                                webSearch: opts.webSearch,
+                              });
+                            })();
+                            return;
+                          }
+                          setEditingMessageId(null);
+                        }
                         const history = messages.map((m) => ({
                           role: m.role,
                           content: m.content,
@@ -2049,10 +2331,21 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                           if (lastUserIdx !== -1) {
                             const idx = prev.length - 1 - lastUserIdx;
                             if (prev[idx].content.trim() === userText.trim()) {
-                              return prev.slice(0, idx + 1);
+                              return prev.slice(0, idx + 1).map((m, i) =>
+                                i === idx ? { ...m, webSearch: Boolean(opts.webSearch) } : m
+                              );
                             }
                           }
-                          return [...prev, { id: `user-${Date.now()}`, role: "user", content: userText }];
+                          return [
+                            ...prev,
+                            {
+                              id: `user-${Date.now()}`,
+                              role: "user",
+                              content: userText,
+                              webSearch: Boolean(opts.webSearch),
+                              createdAt: new Date().toISOString(),
+                            },
+                          ];
                         });
                         setChatError(null);
                         setChatStatus("sending");
@@ -2095,43 +2388,13 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                               content: userText,
                             });
 
-                            setChatStatus("receiving");
-                            const res = await sendChatMessage({
-                              message: userText,
+                            await runChatTurn({
+                              convId,
+                              prompt: userText,
                               history,
-                              mode: "chat",
-                              project_id:
-                                ragMode === "code" || ragMode === "all"
-                                  ? ragProjectId
-                                  : null,
-                              web_search: Boolean(opts.webSearch),
-                              rag_mode: ragMode,
-                              rag_document_id:
-                                ragMode === "documents" || ragMode === "all"
-                                  ? ragDocumentId
-                                  : null,
+                              model,
+                              webSearch: opts.webSearch,
                             });
-
-                            await saveConversationMessage(convId, {
-                              role: "assistant",
-                              content: res.reply,
-                              model: res.model || model,
-                            });
-
-                            setMessages((prev) => [
-                              ...prev,
-                              {
-                                id: `assistant-${Date.now() + 1}`,
-                                role: "assistant",
-                                content: res.reply,
-                                model: res.model || model,
-                                sources: res.web_search_used ? res.sources : undefined,
-                                webSearchError: res.web_search_error ?? null,
-                                ragUsed: Boolean(res.rag_used),
-                                ragError: res.rag_error ?? null,
-                              },
-                            ]);
-                            setChatStatus("completed");
                           } catch (err) {
                             const raw =
                               err instanceof Error ? err.message : "Failed to reach backend.";
@@ -2249,10 +2512,51 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
           {/* Chat Input Box (hidden here when split-screen document preview is open, since it's inside the left panel) */}
           {!activeDocument && (
-            <LiquidInputErrorBoundary>
-              <LiquidMultimodalInput
+            <div className="shrink-0 w-full flex flex-col items-center gap-2">
+              {messages.length === 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl px-2">
+                  {[
+                    "Explain how async/await works in Python",
+                    "Write a Python function to check if a string is a palindrome",
+                    "Help me debug a TypeScript type error",
+                    "Summarize the key concepts of REST vs GraphQL",
+                  ].map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      disabled={chatStatus === "sending" || chatStatus === "receiving"}
+                      onClick={() => {
+                        if (chatStatus === "sending" || chatStatus === "receiving") return;
+                        setInputValue(starter);
+                      }}
+                      className="rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.04] px-3 py-1.5 text-[12.5px] font-medium text-[#374151] dark:text-[#d4d4d8] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[#0d0d0d] dark:hover:text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-left"
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {editingMessageId && (
+                <div className="w-full max-w-3xl mb-1.5 flex items-center justify-between px-3 py-1 rounded-lg bg-black/5 dark:bg-white/5 text-[12px] text-[#6b7280] dark:text-white/65">
+                  <span>Editing message</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMessageId(null);
+                      setIsEditingPrompt(false);
+                      setInputValue("");
+                      setComposerClearSignal((n) => n + 1);
+                    }}
+                    className="font-medium text-[#0d0d0d] dark:text-white hover:underline cursor-pointer"
+                  >
+                    Cancel edit
+                  </button>
+                </div>
+              )}
+              <LiquidInputErrorBoundary>
+                <LiquidMultimodalInput
             isGenerating={chatStatus === "sending" || chatStatus === "receiving"}
-            onStop={() => setChatStatus("idle")}
+            onStop={handleStopGeneration}
             ragMode={ragMode}
             onRagModeChange={setRagMode}
             ragDocumentId={ragDocumentId}
@@ -2265,7 +2569,9 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             onDeleteRagDocument={handleDeleteRagDocument}
             externalValue={inputValue}
             onExternalValueConsumed={() => setInputValue("")}
+            clearSignal={composerClearSignal}
             onSubmit={(val, model, opts) => {
+              setIsEditingPrompt(false);
               if (chatStatus === "sending" || chatStatus === "receiving") return;
               const trimmed = val.trim();
               if (!trimmed && opts.files.length === 0) return;
@@ -2273,6 +2579,46 @@ setSelectedProjectId(projectIdByName[project] ?? null);
               const userText = opts.files.length
                 ? `${val ? val + "\n" : ""}[Attached: ${opts.files.map((f) => f.name).join(", ")}]`
                 : val;
+
+              if (editingMessageId) {
+                const editIdx = messages.findIndex((m) => m.id === editingMessageId);
+                if (editIdx !== -1) {
+                  const priorHistory = messages.slice(0, editIdx).map((m) => ({
+                    role: m.role,
+                    content: m.content,
+                  }));
+                  void (async () => {
+                    if (activeChatId && !editingMessageId.startsWith("user-")) {
+                      try {
+                        await editConversationMessage(activeChatId, editingMessageId, userText);
+                      } catch (err: unknown) {
+                        setChatError(
+                          err instanceof Error ? err.message : "Failed to edit message."
+                        );
+                        return;
+                      }
+                    }
+                    setEditingMessageId(null);
+                    setIsEditingPrompt(false);
+                    setMessages((prev) =>
+                      prev.slice(0, editIdx + 1).map((m, i) =>
+                        i === editIdx
+                          ? { ...m, content: userText, webSearch: Boolean(opts.webSearch) }
+                          : m
+                      )
+                    );
+                    void runChatTurn({
+                      convId: activeChatId,
+                      prompt: userText,
+                      history: priorHistory,
+                      model,
+                      webSearch: opts.webSearch,
+                    });
+                  })();
+                  return;
+                }
+                setEditingMessageId(null);
+              }
               const title = trimmed
                 ? trimmed.length > 36
                   ? `${trimmed.slice(0, 36)}…`
@@ -2295,10 +2641,21 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 if (lastUserIdx !== -1) {
                   const idx = prev.length - 1 - lastUserIdx;
                   if (prev[idx].content.trim() === userText.trim()) {
-                    return prev.slice(0, idx + 1);
+                    return prev.slice(0, idx + 1).map((m, i) =>
+                      i === idx ? { ...m, webSearch: Boolean(opts.webSearch) } : m
+                    );
                   }
                 }
-                return [...prev, { id: `user-${Date.now()}`, role: "user", content: userText }];
+                return [
+                  ...prev,
+                  {
+                    id: `user-${Date.now()}`,
+                    role: "user",
+                    content: userText,
+                    webSearch: Boolean(opts.webSearch),
+                    createdAt: new Date().toISOString(),
+                  },
+                ];
               });
               setChatError(null);
               setChatStatus("sending");
@@ -2341,43 +2698,13 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                     content: userText,
                   });
 
-                  setChatStatus("receiving");
-                  const res = await sendChatMessage({
-                    message: userText,
+                  await runChatTurn({
+                    convId,
+                    prompt: userText,
                     history,
-                    mode: "chat",
-                    project_id:
-                      ragMode === "code" || ragMode === "all"
-                        ? ragProjectId
-                        : null,
-                    web_search: Boolean(opts.webSearch),
-                    rag_mode: ragMode,
-                    rag_document_id:
-                      ragMode === "documents" || ragMode === "all"
-                        ? ragDocumentId
-                        : null,
+                    model,
+                    webSearch: opts.webSearch,
                   });
-
-                  await saveConversationMessage(convId, {
-                    role: "assistant",
-                    content: res.reply,
-                    model: res.model || model,
-                  });
-
-                  setMessages((prev) => [
-                    ...prev,
-                    {
-                      id: `assistant-${Date.now() + 1}`,
-                      role: "assistant",
-                      content: res.reply,
-                      model: res.model || model,
-                      sources: res.web_search_used ? res.sources : undefined,
-                      webSearchError: res.web_search_error ?? null,
-                      ragUsed: Boolean(res.rag_used),
-                      ragError: res.rag_error ?? null,
-                    },
-                  ]);
-                  setChatStatus("completed");
                 } catch (err) {
                   const raw =
                     err instanceof Error ? err.message : "Failed to reach backend.";
@@ -2392,6 +2719,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             }}
           />
             </LiquidInputErrorBoundary>
+            </div>
           )}
         </div>
         )}

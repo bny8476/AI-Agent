@@ -1,6 +1,7 @@
+import json
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -90,6 +91,10 @@ class ChatRepository:
         content: str,
         model: Optional[str] = None,
         user_id: Optional[str] = None,
+        sources: Optional[List[Dict[str, Any]]] = None,
+        rag_used: Optional[bool] = None,
+        web_search_used: Optional[bool] = None,
+        rag_mode: Optional[str] = None,
     ) -> Optional[Message]:
         conv = self.get_conversation(conversation_id, user_id=user_id)
         if conv is None:
@@ -100,6 +105,10 @@ class ChatRepository:
             role=role,
             content=content,
             model=model,
+            sources_json=json.dumps(sources) if sources else None,
+            rag_used=rag_used,
+            web_search_used=web_search_used,
+            rag_mode=rag_mode,
         )
         conv.updated_at = datetime.now(timezone.utc)
         self._db.add(msg)
@@ -111,6 +120,63 @@ class ChatRepository:
         return (
             self._db.query(Message)
             .filter(Message.conversation_id == conversation_id)
-            .order_by(Message.created_at.asc())
+            .order_by(Message.created_at.asc(), Message.message_id.asc())
             .all()
         )
+
+    def update_message_feedback(
+        self,
+        conversation_id: str,
+        message_id: str,
+        rating: Optional[str],
+        user_id: Optional[str] = None,
+    ) -> Optional[Message]:
+        conv = self.get_conversation(conversation_id, user_id=user_id)
+        if conv is None:
+            return None
+        msg = (
+            self._db.query(Message)
+            .filter(
+                Message.conversation_id == conversation_id,
+                Message.message_id == message_id,
+            )
+            .first()
+        )
+        if msg is None:
+            return None
+        msg.rating = rating
+        self._db.commit()
+        self._db.refresh(msg)
+        return msg
+
+    def edit_user_message_and_truncate(
+        self,
+        conversation_id: str,
+        message_id: str,
+        content: str,
+        user_id: Optional[str] = None,
+    ) -> tuple[Optional[Message], str]:
+        conv = self.get_conversation(conversation_id, user_id=user_id)
+        if conv is None:
+            return None, "not_found"
+        ordered = self.list_messages(conversation_id)
+        target_idx = next(
+            (i for i, m in enumerate(ordered) if m.message_id == message_id),
+            -1,
+        )
+        if target_idx == -1:
+            return None, "not_found"
+        target = ordered[target_idx]
+        if target.role != "user":
+            return None, "not_user"
+        try:
+            target.content = content
+            for later in ordered[target_idx + 1 :]:
+                self._db.delete(later)
+            conv.updated_at = datetime.now(timezone.utc)
+            self._db.commit()
+            self._db.refresh(target)
+            return target, "ok"
+        except Exception:
+            self._db.rollback()
+            raise

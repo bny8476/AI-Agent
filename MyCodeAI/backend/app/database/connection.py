@@ -46,6 +46,20 @@ def init_db() -> None:
             conn.execute(
                 text("ALTER TABLE conversations ADD COLUMN pinned BOOLEAN DEFAULT 0 NOT NULL")
             )
+        msg_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(messages)")).fetchall()
+        }
+        if "sources_json" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN sources_json TEXT"))
+        if "rag_used" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN rag_used BOOLEAN"))
+        if "web_search_used" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN web_search_used BOOLEAN"))
+        if "rag_mode" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN rag_mode VARCHAR(32)"))
+        if "rating" not in msg_cols:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN rating VARCHAR(16)"))
 
 
 def get_db() -> Generator[Session, None, None]:

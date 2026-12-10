@@ -1,4 +1,5 @@
 import { getAuthHeaders } from "./auth";
+import { WebSearchSource } from "../types/chat";
 
 export interface ConversationRecord {
   conversation_id: string;
@@ -18,6 +19,11 @@ export interface PersistedMessage {
   role: "user" | "assistant";
   content: string;
   model: string | null;
+  sources?: WebSearchSource[] | null;
+  rag_used?: boolean | null;
+  web_search_used?: boolean | null;
+  rag_mode?: string | null;
+  rating?: "up" | "down" | null;
   created_at: string;
 }
 
@@ -98,7 +104,15 @@ export async function listConversationMessages(
 
 export async function saveConversationMessage(
   conversationId: string,
-  payload: { role: "user" | "assistant"; content: string; model?: string }
+  payload: {
+    role: "user" | "assistant";
+    content: string;
+    model?: string;
+    sources?: WebSearchSource[];
+    rag_used?: boolean;
+    web_search_used?: boolean;
+    rag_mode?: string;
+  }
 ): Promise<PersistedMessage> {
   const res = await fetch(
     `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -110,5 +124,41 @@ export async function saveConversationMessage(
     }
   );
   if (!res.ok) throw new Error(await parseError(res, "Failed to save message"));
+  return res.json() as Promise<PersistedMessage>;
+}
+
+export async function updateMessageFeedback(
+  conversationId: string,
+  messageId: string,
+  rating: "up" | "down" | null
+): Promise<PersistedMessage> {
+  const res = await fetch(
+    `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/feedback`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ rating }),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to save feedback"));
+  return res.json() as Promise<PersistedMessage>;
+}
+
+export async function editConversationMessage(
+  conversationId: string,
+  messageId: string,
+  content: string
+): Promise<PersistedMessage> {
+  const res = await fetch(
+    `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ content }),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to edit message"));
   return res.json() as Promise<PersistedMessage>;
 }

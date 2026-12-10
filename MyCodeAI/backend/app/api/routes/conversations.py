@@ -1,8 +1,9 @@
+import json
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import get_current_user
@@ -43,6 +44,10 @@ class MessageCreate(BaseModel):
     role: str
     content: str
     model: Optional[str] = None
+    sources: Optional[List[Dict[str, Any]]] = None
+    rag_used: Optional[bool] = None
+    web_search_used: Optional[bool] = None
+    rag_mode: Optional[str] = None
 
 
 class MessageOut(BaseModel):
@@ -53,7 +58,37 @@ class MessageOut(BaseModel):
     role: str
     content: str
     model: Optional[str] = None
+    sources: Optional[List[Dict[str, Any]]] = None
+    rag_used: Optional[bool] = None
+    web_search_used: Optional[bool] = None
+    rag_mode: Optional[str] = None
+    rating: Optional[Literal["up", "down"]] = None
     created_at: datetime
+
+
+def _to_message_out(msg: object) -> MessageOut:
+    sources_val: Optional[List[Dict[str, Any]]] = None
+    raw_sources = getattr(msg, "sources_json", None)
+    if isinstance(raw_sources, str) and raw_sources:
+        try:
+            parsed = json.loads(raw_sources)
+            if isinstance(parsed, list):
+                sources_val = parsed
+        except json.JSONDecodeError:
+            sources_val = None
+    return MessageOut(
+        message_id=getattr(msg, "message_id"),
+        conversation_id=getattr(msg, "conversation_id"),
+        role=getattr(msg, "role"),
+        content=getattr(msg, "content"),
+        model=getattr(msg, "model", None),
+        sources=sources_val,
+        rag_used=getattr(msg, "rag_used", None),
+        web_search_used=getattr(msg, "web_search_used", None),
+        rag_mode=getattr(msg, "rag_mode", None),
+        rating=getattr(msg, "rating", None),
+        created_at=getattr(msg, "created_at"),
+    )
 
 
 @router.post("", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
@@ -146,10 +181,14 @@ def add_message(
         content=payload.content,
         model=payload.model,
         user_id=current_user.user_id,
+        sources=payload.sources,
+        rag_used=payload.rag_used,
+        web_search_used=payload.web_search_used,
+        rag_mode=payload.rag_mode,
     )
     if msg is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    return msg
+    return _to_message_out(msg)
 
 
 @router.get("/{conversation_id}/messages", response_model=List[MessageOut])
@@ -161,4 +200,63 @@ def list_messages(
     repo = ChatRepository(db)
     if repo.get_conversation(conversation_id, user_id=current_user.user_id) is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    return repo.list_messages(conversation_id)
+    return [_to_message_out(m) for m in repo.list_messages(conversation_id)]
+
+
+class MessageFeedbackUpdate(BaseModel):
+    rating: Optional[Literal["up", "down"]] = None
+
+
+@router.patch(
+    "/{conversation_id}/messages/{message_id}/feedback",
+    response_model=MessageOut,
+)
+def update_message_feedback(
+    conversation_id: str,
+    message_id: str,
+    payload: MessageFeedbackUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageOut:
+    repo = ChatRepository(db)
+    msg = repo.update_message_feedback(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        rating=payload.rating,
+        user_id=current_user.user_id,
+    )
+    if msg is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return _to_message_out(msg)
+
+
+class MessageEditUpdate(BaseModel):
+    content: str = Field(min_length=1, max_length=32000)
+
+
+@router.patch(
+    "/{conversation_id}/messages/{message_id}",
+    response_model=MessageOut,
+)
+def edit_message(
+    conversation_id: str,
+    message_id: str,
+    payload: MessageEditUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageOut:
+    cleaned = payload.content.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Message content cannot be empty")
+    repo = ChatRepository(db)
+    msg, err = repo.edit_user_message_and_truncate(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        content=cleaned,
+        user_id=current_user.user_id,
+    )
+    if err == "not_user":
+        raise HTTPException(status_code=400, detail="Only user messages can be edited")
+    if err == "not_found" or msg is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return _to_message_out(msg)

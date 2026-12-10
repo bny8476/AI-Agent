@@ -58,18 +58,15 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
   });
 
   function handleThemeChange(next: string) {
-    const apply = () => {
-      setThemeValue(next);
-      document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("myai-theme", next);
-    };
+    setThemeValue(next);
+    document.documentElement.setAttribute("data-theme", next);
+    localStorage.setItem("myai-theme", next);
 
     const doc = document as Document & {
       startViewTransition?: (cb: () => void) => { ready: Promise<void> };
     };
 
     if (!doc.startViewTransition) {
-      apply();
       return;
     }
 
@@ -82,7 +79,9 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
       Math.max(y, window.innerHeight - y)
     );
 
-    const transition = doc.startViewTransition(apply);
+    const transition = doc.startViewTransition(() => {
+      document.documentElement.setAttribute("data-theme", next);
+    });
     transition.ready
       .then(() => {
         document.documentElement.animate(
