@@ -23,7 +23,85 @@ def _extract_final_answer(content: str) -> str:
         after = content.rsplit("</think>", 1)[-1].strip()
         if after:
             return after
+    if "<think>" in content:
+        return content.split("<think>", 1)[0].strip()
     return content.strip()
+
+
+class _ThinkStreamFilter:
+    """Incrementally strips <think>...</think> blocks and stray </think> tags."""
+
+    _OPEN = "<think>"
+    _CLOSE = "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+        self._strip_ws = False
+
+    @staticmethod
+    def _trailing_tag_prefix_len(text: str) -> int:
+        max_len = 0
+        for tag in ("<think>", "</think>"):
+            for k in range(1, min(len(tag), len(text)) + 1):
+                if text.endswith(tag[:k]) and k > max_len:
+                    max_len = k
+        return max_len
+
+    def feed(self, delta: str) -> str:
+        self._buf += delta
+        out: List[str] = []
+        while self._buf:
+            if self._in_think:
+                idx = self._buf.find(self._CLOSE)
+                if idx != -1:
+                    self._buf = self._buf[idx + len(self._CLOSE) :]
+                    self._in_think = False
+                    self._strip_ws = True
+                    continue
+                keep = self._trailing_tag_prefix_len(self._buf)
+                self._buf = self._buf[-keep:] if keep else ""
+                break
+
+            if self._strip_ws:
+                self._buf = self._buf.lstrip()
+                if not self._buf:
+                    break
+                self._strip_ws = False
+
+            i_open = self._buf.find(self._OPEN)
+            i_close = self._buf.find(self._CLOSE)
+            if i_open != -1 and (i_close == -1 or i_open < i_close):
+                if i_open > 0:
+                    out.append(self._buf[:i_open])
+                self._buf = self._buf[i_open + len(self._OPEN) :]
+                self._in_think = True
+                continue
+            if i_close != -1:
+                if i_close > 0:
+                    out.append(self._buf[:i_close])
+                self._buf = self._buf[i_close + len(self._CLOSE) :]
+                self._strip_ws = True
+                continue
+
+            keep = self._trailing_tag_prefix_len(self._buf)
+            if keep:
+                if len(self._buf) > keep:
+                    out.append(self._buf[:-keep])
+                self._buf = self._buf[-keep:]
+            else:
+                out.append(self._buf)
+                self._buf = ""
+            break
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._in_think or not self._buf:
+            self._buf = ""
+            return ""
+        out = self._buf.lstrip() if self._strip_ws else self._buf
+        self._buf = ""
+        return out
 
 
 class LocalLLMProvider(LLMProvider):
@@ -121,6 +199,7 @@ class LocalLLMProvider(LLMProvider):
         payload = self._build_chat_payload(messages, stream=True, **kwargs)
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         completed = False
+        raw_parts: List[str] = []
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -144,9 +223,12 @@ class LocalLLMProvider(LLMProvider):
                         if isinstance(message, dict):
                             delta = message.get("content")
                             if isinstance(delta, str) and delta:
-                                yield delta
+                                raw_parts.append(delta)
                         if chunk.get("done") is True:
                             completed = True
+                            clean = _extract_final_answer("".join(raw_parts))
+                            if clean:
+                                yield clean
                             break
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError("Request to local Ollama server timed out.") from exc

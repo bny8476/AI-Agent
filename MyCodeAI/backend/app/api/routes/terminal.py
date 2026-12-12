@@ -1,5 +1,7 @@
 from datetime import datetime
 from functools import lru_cache
+import subprocess
+import sys
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -32,7 +34,14 @@ def get_terminal_manager() -> TerminalSessionManager:
 
 
 class TerminalSessionCreate(BaseModel):
-    project_id: str
+    project_id: Optional[str] = None
+    workspace_token: Optional[str] = None
+
+
+class PickFolderResponse(BaseModel):
+    cancelled: bool
+    workspace_token: Optional[str] = None
+    name: Optional[str] = None
 
 
 class TerminalRunRequest(BaseModel):
@@ -49,6 +58,42 @@ class TerminalSessionOut(BaseModel):
     updated_at: datetime
 
 
+@router.post("/pick-folder", response_model=PickFolderResponse)
+def pick_workspace_folder(
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> PickFolderResponse:
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import tkinter as tk, tkinter.filedialog as fd; "
+                    "root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+                    "print(fd.askdirectory(title='Open Folder') or ''); root.destroy()"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Native folder picker is unavailable in this environment.",
+        ) from exc
+
+    selected = (proc.stdout or "").strip()
+    if not selected:
+        return PickFolderResponse(cancelled=True)
+    try:
+        token, name = manager.register_workspace(current_user.user_id, selected)
+        return PickFolderResponse(cancelled=False, workspace_token=token, name=name)
+    except TerminalSecurityError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 @router.post("/sessions", response_model=TerminalSessionOut, status_code=status.HTTP_201_CREATED)
 def create_terminal_session(
     payload: TerminalSessionCreate,
@@ -56,7 +101,11 @@ def create_terminal_session(
     manager: TerminalSessionManager = Depends(get_terminal_manager),
 ) -> TerminalSessionOut:
     try:
-        s = manager.create_session(owner_id=current_user.user_id, project_id=payload.project_id)
+        s = manager.create_session(
+            owner_id=current_user.user_id,
+            project_id=payload.project_id,
+            workspace_token=payload.workspace_token,
+        )
         return TerminalSessionOut(
             session_id=s.session_id,
             project_id=s.project_id,

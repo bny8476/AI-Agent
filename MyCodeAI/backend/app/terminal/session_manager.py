@@ -7,6 +7,7 @@ import shlex
 import signal
 import subprocess
 import threading
+import time
 from typing import Dict, List, Optional, Set
 
 from backend.app.projects.manager import ProjectManager
@@ -79,6 +80,7 @@ class TerminalSessionManager:
         self._max_total_active = max_total_active_processes
         self._projects = project_manager or ProjectManager()
         self._sessions: Dict[str, TerminalSession] = {}
+        self._workspaces: Dict[str, tuple[str, str, float]] = {}
         self._manager_lock = threading.RLock()
 
     def _cancel_timer(self, sess: TerminalSession) -> None:
@@ -145,10 +147,42 @@ class TerminalSessionManager:
                     removed += 1
         return removed
 
-    def create_session(self, owner_id: str, project_id: str) -> TerminalSession:
+    def register_workspace(self, owner_id: str, folder_path: str) -> tuple[str, str]:
+        validator = PathValidator(folder_path)
+        token = secrets.token_urlsafe(24)
+        expires_at = time.monotonic() + self._session_ttl
+        with self._manager_lock:
+            self._workspaces[token] = (owner_id, str(validator.root), expires_at)
+        return token, validator.root.name or str(validator.root)
+
+    def resolve_workspace(self, owner_id: str, workspace_token: str) -> str:
+        now = time.monotonic()
+        with self._manager_lock:
+            expired = [k for k, (_, _, exp) in self._workspaces.items() if exp <= now]
+            for k in expired:
+                del self._workspaces[k]
+            entry = self._workspaces.get(workspace_token)
+            if not entry or entry[0] != owner_id:
+                raise TerminalNotFoundError("Workspace session not found or expired.")
+            return entry[1]
+
+    def create_session(
+        self,
+        owner_id: str,
+        project_id: Optional[str] = None,
+        workspace_token: Optional[str] = None,
+    ) -> TerminalSession:
         self.cleanup_expired_sessions()
-        project = self._projects.get_project(project_id, owner_id=owner_id)
-        validator = PathValidator(project.workspace_path)
+        if workspace_token:
+            workspace_path = self.resolve_workspace(owner_id, workspace_token)
+            validator = PathValidator(workspace_path)
+            session_project_id = workspace_token
+        elif project_id:
+            project = self._projects.get_project(project_id, owner_id=owner_id)
+            validator = PathValidator(project.workspace_path)
+            session_project_id = project_id
+        else:
+            raise TerminalSecurityError("Either project_id or workspace_token is required.")
         with self._manager_lock:
             user_sessions = [s for s in self._sessions.values() if s.owner_id == owner_id]
             if len(user_sessions) >= self._max_sessions:
@@ -158,7 +192,7 @@ class TerminalSessionManager:
             session = TerminalSession(
                 session_id=secrets.token_urlsafe(18),
                 owner_id=owner_id,
-                project_id=project_id,
+                project_id=session_project_id,
                 working_directory=str(validator.root),
             )
             self._sessions[session.session_id] = session

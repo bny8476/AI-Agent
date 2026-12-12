@@ -32,12 +32,37 @@ async function parseError(res: Response, fallback: string): Promise<string> {
   return err.detail ?? `${fallback} (${res.status})`;
 }
 
-export async function createTerminalSession(projectId: string): Promise<TerminalSessionOut> {
+export interface PickFolderResponse {
+  cancelled: boolean;
+  workspace_token: string | null;
+  name: string | null;
+}
+
+export async function pickWorkspaceFolder(): Promise<PickFolderResponse> {
+  const res = await fetch(`${API_BASE}/terminal/pick-folder`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to open folder picker"));
+  return res.json() as Promise<PickFolderResponse>;
+}
+
+export async function createTerminalSession(
+  projectId?: string | null,
+  workspaceToken?: string | null
+): Promise<TerminalSessionOut> {
+  const body: Record<string, string> = {};
+  if (workspaceToken) {
+    body.workspace_token = workspaceToken;
+  } else if (projectId) {
+    body.project_id = projectId;
+  }
   const res = await fetch(`${API_BASE}/terminal/sessions`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify({ project_id: projectId }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(await parseError(res, "Failed to create terminal session"));
   return res.json() as Promise<TerminalSessionOut>;

@@ -38,7 +38,7 @@ import { MessageActions } from "./components/ui/message-actions";
 import { SourcesPanel } from "./components/ui/sources-panel";
 import { StreamingText } from "./components/ui/streaming-text";
 import { ThinkingIndicator } from "./components/ui/thinking-indicator";
-import { CodexWorkspace } from "./components/CodexIDE/CodexWorkspace";
+import { CodexMessage, CodexWorkspace } from "./components/CodexIDE/CodexWorkspace";
 import { fetchAuthStatus, logout as logoutAccount } from "./services/auth";
 import ProfileDropdown, {
   Avatar,
@@ -67,7 +67,7 @@ import {
   TestDiscoveryResult,
   TestRunResult,
 } from "./services/api";
-import { listProjects } from "./services/projects";
+import { createProject, listProjects } from "./services/projects";
 import {
   LiquidMultimodalInput,
   LiquidInputErrorBoundary,
@@ -320,6 +320,53 @@ export default function App() {
       return null;
     }
   });
+  const [codexMessages, setCodexMessages] = useState<CodexMessage[]>([]);
+  const [activeCodexId, setActiveCodexId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("mycodeai_active_codex_id");
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (activeCodexId) {
+        localStorage.setItem("mycodeai_active_codex_id", activeCodexId);
+      } else {
+        localStorage.removeItem("mycodeai_active_codex_id");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeCodexId]);
+
+  useEffect(() => {
+    if (!activeCodexId) return;
+    let cancelled = false;
+    void listConversationMessages(activeCodexId)
+      .then((rows) => {
+        if (cancelled) return;
+        setCodexMessages(
+          rows.map((r) => ({
+            id: r.message_id,
+            role: r.role,
+            content: r.content,
+            model: r.model ?? undefined,
+            createdAt: r.created_at,
+          }))
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveCodexId(null);
+          setCodexMessages([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCodexId]);
 
   useEffect(() => {
     try {
@@ -388,7 +435,7 @@ export default function App() {
       .catch(() => {
         setRagDocuments([]);
       });
-  }, [isAuthenticated]);
+  }, [isAuthenticated, authState]);
 
   const [ragMode, setRagMode] = useState<RagMode>("off");
   const [ragDocumentId, setRagDocumentId] = useState<string | null>(null);
@@ -422,6 +469,7 @@ export default function App() {
   const [authView, setAuthView] = useState<"none" | "signin" | "signup" | "verify" | "otp" | "setup">("none");
   const [pendingEmail, setPendingEmail] = useState("");
   const [appMode, setAppMode] = useState<"chat" | "codex">("chat");
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [recentItems, setRecentItems] = useState<string[]>(RECENT_ITEMS);
   const [viewerImage, setViewerImage] = useState<string | null>(null);
@@ -430,6 +478,68 @@ export default function App() {
   const [chatStatus, setChatStatus] = useState<
     "idle" | "sending" | "receiving" | "completed" | "error"
   >("idle");
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        Boolean(target?.isContentEditable);
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (e.key === "Escape") {
+        if (shortcutsHelpOpen) {
+          e.preventDefault();
+          setShortcutsHelpOpen(false);
+          return;
+        }
+        if (searchOpen) {
+          e.preventDefault();
+          setSearchOpen(false);
+          return;
+        }
+        if (chatStatus === "sending" || chatStatus === "receiving") {
+          e.preventDefault();
+          handleStopGeneration();
+        }
+        return;
+      }
+
+      if (mod && e.altKey && e.key === "/") {
+        e.preventDefault();
+        setShortcutsHelpOpen((v) => !v);
+        return;
+      }
+
+      if (isTyping) return;
+
+      if (mod && e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (appMode === "codex") {
+          document.querySelector<HTMLInputElement>('[data-search-input="codex"]')?.focus();
+        } else {
+          setSearchOpen(true);
+        }
+        return;
+      }
+
+      if (mod && e.altKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        if (appMode === "codex") {
+          setActiveCodexId(null);
+          setCodexMessages([]);
+          setChatError(null);
+          setChatStatus("idle");
+        } else {
+          handleNewChat();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [appMode, chatStatus, searchOpen, shortcutsHelpOpen]);
   const [chatError, setChatError] = useState<string | null>(null);
   const [testDiscovery, setTestDiscovery] = useState<TestDiscoveryResult | null>(null);
   const [testRunResult, setTestRunResult] = useState<TestRunResult | null>(null);
@@ -472,6 +582,7 @@ export default function App() {
   }, [modelMenuOpen, agentMenuOpen]);
 
   useEffect(() => {
+    if (authState === "loading") return;
     if (!isAuthenticated) {
       setChatConversations([]);
       setActiveChatId(null);
@@ -482,8 +593,9 @@ export default function App() {
     listConversations()
       .then(async (convs) => {
         if (!active) return;
-        const chatOnly = convs.filter((c) => c.mode === "chat" && !c.archived);
-        setChatConversations(chatOnly);
+        const nonArchived = convs.filter((c) => !c.archived);
+        setChatConversations(nonArchived);
+        const chatOnly = nonArchived.filter((c) => c.mode === "chat");
         let savedId: string | null = null;
         try {
           savedId = localStorage.getItem("mycodeai_active_chat_id");
@@ -521,7 +633,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, authState]);
 
   const handleNewChat = () => {
     setActiveNav("new-chat");
@@ -929,12 +1041,14 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           data-node-id="2001:32549"
         >
           {isAuthenticated ? (
-            chatConversations.length === 0 ? (
+            chatConversations.filter((c) => c.mode === "chat").length === 0 ? (
               <div className="px-[12px] py-[6px] text-[13px] text-[#8a8a8a]">
                 No conversations yet
               </div>
             ) : (
-              chatConversations.map((conv) => {
+              chatConversations
+                .filter((c) => c.mode === "chat")
+                .map((conv) => {
                 const isSelected = activeChatId === conv.conversation_id;
                 const isPinned = Boolean(conv.pinned);
                 const isEditing = editingRecentItem === conv.conversation_id;
@@ -1438,34 +1552,137 @@ setSelectedProjectId(projectIdByName[project] ?? null);
     );
   }
 
+  const shortcutsDialog = shortcutsHelpOpen ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={() => setShortcutsHelpOpen(false)}
+    >
+      <div
+        className="w-full max-w-md rounded-xl border border-[#262b36] bg-[#14171c] p-5 text-[#e5e7eb] shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">Keyboard Shortcuts</h2>
+          <button
+            type="button"
+            onClick={() => setShortcutsHelpOpen(false)}
+            className="rounded px-2 py-0.5 text-xs text-[#9ca3af] hover:bg-[#1f242d] hover:text-white"
+          >
+            Esc
+          </button>
+        </div>
+        <div className="space-y-2 text-xs">
+          <div className="flex justify-between py-1 border-b border-[#1f242d]">
+            <span className="text-[#9ca3af]">Send message</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Enter / Ctrl+Enter</kbd>
+          </div>
+          <div className="flex justify-between py-1 border-b border-[#1f242d]">
+            <span className="text-[#9ca3af]">New line in composer</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Shift+Enter</kbd>
+          </div>
+          <div className="flex justify-between py-1 border-b border-[#1f242d]">
+            <span className="text-[#9ca3af]">Focus search</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Ctrl+Alt+K</kbd>
+          </div>
+          <div className="flex justify-between py-1 border-b border-[#1f242d]">
+            <span className="text-[#9ca3af]">New chat (active mode)</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Ctrl+Alt+N</kbd>
+          </div>
+          <div className="flex justify-between py-1 border-b border-[#1f242d]">
+            <span className="text-[#9ca3af]">Toggle shortcuts help</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Ctrl+Alt+/</kbd>
+          </div>
+          <div className="flex justify-between py-1">
+            <span className="text-[#9ca3af]">Close dialog / Stop generating</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Esc</kbd>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (appMode === "codex") {
     return (
-      <CodexWorkspace
+      <>
+        {shortcutsDialog}
+        <CodexWorkspace
         projectId={selectedProjectId}
         projectName={selectedProjectName}
-        messages={messages}
+        messages={codexMessages}
+        recentConversations={chatConversations
+          .filter((c) => c.mode === "codex")
+          .map((c) => ({
+            id: c.conversation_id,
+            title: c.title,
+            project_id: c.project_id,
+          }))}
+        activeConversationId={activeCodexId}
+        onSelectConversation={(id) => {
+          const conv = chatConversations.find(
+            (c) => c.conversation_id === id && c.mode === "codex"
+          );
+          if (conv) setActiveCodexId(conv.conversation_id);
+        }}
+        onNewChat={() => {
+          setActiveCodexId(null);
+          setCodexMessages([]);
+          setChatError(null);
+          setChatStatus("idle");
+        }}
+        onOpenShortcuts={() => setShortcutsHelpOpen(true)}
+        onRegisterProject={async (name, workspacePath) => {
+          const created = await createProject({ name, workspace_path: workspacePath });
+          const updated = await listProjects();
+          const map: Record<string, string> = {};
+          updated.forEach((p) => {
+            map[p.name] = p.project_id;
+          });
+          setProjectIdByName(map);
+          setSelectedProjectId(created.project_id);
+          setSelectedProjectName(created.name);
+        }}
         chatStatus={chatStatus}
         chatError={chatError}
         onSwitchToChat={() => setAppMode("chat")}
+        onStopGeneration={handleStopGeneration}
         onSendMessage={(text) => {
           if (chatStatus === "sending" || chatStatus === "receiving") return;
           const trimmed = text.trim();
           if (!trimmed) return;
-          const history = messages.map((m) => ({ role: m.role, content: m.content }));
-          setMessages((prev) => [
+          const history = codexMessages.map((m) => ({ role: m.role, content: m.content }));
+          setCodexMessages((prev) => [
             ...prev,
             { id: `codex-u-${Date.now()}`, role: "user", content: trimmed },
           ]);
           setChatError(null);
           setChatStatus("receiving");
-          void sendChatMessage({
-            message: trimmed,
-            history,
-            mode: "codex",
-            project_id: selectedProjectId,
-          })
-            .then((res) => {
-              setMessages((prev) => [
+          abortControllerRef.current?.abort();
+          const controller = new AbortController();
+          abortControllerRef.current = controller;
+          void (async () => {
+            try {
+              let convId = activeCodexId;
+              if (!convId) {
+                const created = await createConversation({
+                  title: trimmed.slice(0, 60) || "Codex Chat",
+                  mode: "codex",
+                  project_id: selectedProjectId,
+                });
+                convId = created.conversation_id;
+                setActiveCodexId(convId);
+                setChatConversations((prev) => [created, ...prev]);
+              }
+              await saveConversationMessage(convId, { role: "user", content: trimmed });
+              const res = await sendChatMessage(
+                {
+                  message: trimmed,
+                  history,
+                  mode: "codex",
+                  project_id: selectedProjectId,
+                },
+                controller.signal
+              );
+              setCodexMessages((prev) => [
                 ...prev,
                 {
                   id: `codex-a-${Date.now()}`,
@@ -1475,13 +1692,27 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 },
               ]);
               setChatStatus("completed");
-            })
-            .catch((err: unknown) => {
+              await saveConversationMessage(convId, {
+                role: "assistant",
+                content: res.reply,
+                model: res.model,
+              });
+            } catch (err: unknown) {
+              if (err instanceof DOMException && err.name === "AbortError") {
+                setChatStatus("idle");
+                return;
+              }
               setChatError(err instanceof Error ? err.message : "Codex request failed.");
               setChatStatus("error");
-            });
+            } finally {
+              if (abortControllerRef.current === controller) {
+                abortControllerRef.current = null;
+              }
+            }
+          })();
         }}
       />
+      </>
     );
   }
 
@@ -1491,6 +1722,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
       data-node-id="2001:30102"
       data-name="Screen/Chat – Empty State · Immersive · Light"
     >
+      {shortcutsDialog}
       {/* Desktop Sidebar */}
       {sidebarOpen ? (
         <aside
@@ -1651,12 +1883,21 @@ setSelectedProjectId(projectIdByName[project] ?? null);
               )}
             </div>
 
-            {messages.length === 0 && (
-              <div
-                className="flex gap-[14px] items-center relative shrink-0"
-                data-node-id="2001:33037"
-                data-name="Inner/Wrapper"
+            <div className="flex gap-[14px] items-center relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShortcutsHelpOpen(true)}
+                title="Keyboard shortcuts (Ctrl+Alt+/)"
+                className="flex h-7 w-7 items-center justify-center rounded-full border border-[#e5e7eb] dark:border-[#2a2d36] text-[12px] font-medium text-[#6b7280] dark:text-[#9ca3af] hover:bg-[#f5f5f5] dark:hover:bg-[#1f242d] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer"
               >
+                ?
+              </button>
+              {messages.length === 0 && (
+                <div
+                  className="flex gap-[14px] items-center relative shrink-0"
+                  data-node-id="2001:33037"
+                  data-name="Inner/Wrapper"
+                >
               {messages.length === 0 && !activeDocument && (
                 <ProfileDropdown
                   align="end"
@@ -1687,6 +1928,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
               )}
             </div>
             )}
+            </div>
           </div>
 
           {upgradeNotice && (

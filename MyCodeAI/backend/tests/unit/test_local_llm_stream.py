@@ -115,7 +115,7 @@ async def test_chat_stream_http_and_connection_errors(monkeypatch: pytest.Monkey
 async def test_chat_stream_cancellation_closes_resources(monkeypatch: pytest.MonkeyPatch) -> None:
     lines = [
         json.dumps({"message": {"content": "one"}, "done": False}),
-        json.dumps({"message": {"content": "two"}, "done": False}),
+        json.dumps({"message": {"content": "two"}, "done": True}),
     ]
     mock_resp = _MockStreamResponse(lines)
     mock_client = _MockAsyncClient(mock_resp)
@@ -124,6 +124,30 @@ async def test_chat_stream_cancellation_closes_resources(monkeypatch: pytest.Mon
     provider = LocalLLMProvider()
     gen = provider.chat_stream([ChatMessage(role="user", content="Hi")])
     first = await gen.__anext__()
-    assert first == "one"
+    assert first == "onetwo"
     await gen.aclose()
     assert mock_resp.closed and mock_client.closed
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_think_tag_filtering(monkeypatch: pytest.MonkeyPatch) -> None:
+    cases = [
+        # 1. Stray </think> in one chunk
+        (["</think>\n\nHi!"], "Hi!"),
+        # 2. Split </think> across chunks
+        (["</th", "ink>\n\nHello!"], "Hello!"),
+        # 3. Complete <think>...</think> block split across chunks
+        (["<thi", "nk>secret", " plan</th", "ink>\nFinal answer."], "Final answer."),
+        # 4. Multiple think blocks + partial tag-like text
+        (["A < B ", "<think>skip</think>", " and C"], "A < B and C"),
+        # 5. Incomplete think block at stream end does not leak
+        (["Visible ", "<think>unclosed"], "Visible"),
+    ]
+    provider = LocalLLMProvider()
+    for raw_deltas, expected in cases:
+        lines = [json.dumps({"message": {"content": d}, "done": False}) for d in raw_deltas]
+        lines.append(json.dumps({"message": {"content": ""}, "done": True}))
+        mock_resp = _MockStreamResponse(lines)
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _MockAsyncClient(mock_resp))
+        out = "".join([c async for c in provider.chat_stream([ChatMessage(role="user", content="Hi")])])
+        assert out == expected
