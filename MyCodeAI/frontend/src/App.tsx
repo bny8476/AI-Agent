@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowDown,
@@ -38,7 +38,10 @@ import { MessageActions } from "./components/ui/message-actions";
 import { SourcesPanel } from "./components/ui/sources-panel";
 import { StreamingText } from "./components/ui/streaming-text";
 import { ThinkingIndicator } from "./components/ui/thinking-indicator";
-import { CodexMessage, CodexWorkspace } from "./components/CodexIDE/CodexWorkspace";
+import type { CodexMessage } from "./components/CodexIDE/CodexWorkspace";
+const CodexWorkspace = lazy(() =>
+  import("./components/CodexIDE/CodexWorkspace").then((m) => ({ default: m.CodexWorkspace }))
+);
 import { fetchAuthStatus, logout as logoutAccount } from "./services/auth";
 import ProfileDropdown, {
   Avatar,
@@ -50,7 +53,9 @@ import {
   createConversation,
   deleteConversation as deleteBackendConversation,
   listConversationMessages,
+  deleteConversation,
   listConversations,
+  updateConversation,
   saveConversationMessage,
   updateConversation as updateBackendConversation,
   updateMessageFeedback,
@@ -82,7 +87,9 @@ import { ImageViewerModal } from "./components/ImageGen/ImageViewerModal";
 import { OtpVerifyPage } from "./components/OtpVerify/OtpVerifyPage";
 import { ProjectDetailsPage } from "./components/ProjectDetails/ProjectDetailsPage";
 import { SearchModal } from "./components/SearchModal/SearchModal";
-import { SettingsPage } from "./components/Settings/SettingsPage";
+const SettingsPage = lazy(() =>
+  import("./components/Settings/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
 import { SignInPage } from "./components/SignIn/SignInPage";
 import { SignUpPage } from "./components/SignUp/SignUpPage";
 import { ToolsPage } from "./components/Tools/ToolsPage";
@@ -342,7 +349,7 @@ export default function App() {
   }, [activeCodexId]);
 
   useEffect(() => {
-    if (!activeCodexId) return;
+    if (!isAuthenticated || !activeCodexId) return;
     let cancelled = false;
     void listConversationMessages(activeCodexId)
       .then((rows) => {
@@ -366,7 +373,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeCodexId]);
+  }, [activeCodexId, isAuthenticated]);
 
   useEffect(() => {
     try {
@@ -468,7 +475,22 @@ export default function App() {
   const [promoDismissed, setPromoDismissed] = useState(false);
   const [authView, setAuthView] = useState<"none" | "signin" | "signup" | "verify" | "otp" | "setup">("none");
   const [pendingEmail, setPendingEmail] = useState("");
-  const [appMode, setAppMode] = useState<"chat" | "codex">("chat");
+  const [appMode, setAppMode] = useState<"chat" | "codex">(() => {
+    try {
+      const saved = localStorage.getItem("mycodeai_app_mode");
+      return saved === "codex" ? "codex" : "chat";
+    } catch {
+      return "chat";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("mycodeai_app_mode", appMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [appMode]);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [recentItems, setRecentItems] = useState<string[]>(RECENT_ITEMS);
@@ -1605,16 +1627,25 @@ setSelectedProjectId(projectIdByName[project] ?? null);
     return (
       <>
         {shortcutsDialog}
+        <Suspense
+          fallback={
+            <div className="flex h-screen w-screen items-center justify-center bg-[#0f1115] text-sm text-[#9ca3af]">
+              Loading Codex...
+            </div>
+          }
+        >
         <CodexWorkspace
         projectId={selectedProjectId}
         projectName={selectedProjectName}
         messages={codexMessages}
         recentConversations={chatConversations
           .filter((c) => c.mode === "codex")
+          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
           .map((c) => ({
             id: c.conversation_id,
             title: c.title,
             project_id: c.project_id,
+            pinned: Boolean(c.pinned),
           }))}
         activeConversationId={activeCodexId}
         onSelectConversation={(id) => {
@@ -1622,6 +1653,26 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             (c) => c.conversation_id === id && c.mode === "codex"
           );
           if (conv) setActiveCodexId(conv.conversation_id);
+        }}
+        onRenameConversation={async (id, newTitle) => {
+          const updated = await updateConversation(id, { title: newTitle });
+          setChatConversations((prev) =>
+            prev.map((c) => (c.conversation_id === id ? updated : c))
+          );
+        }}
+        onPinConversation={async (id, pinned) => {
+          const updated = await updateConversation(id, { pinned });
+          setChatConversations((prev) =>
+            prev.map((c) => (c.conversation_id === id ? updated : c))
+          );
+        }}
+        onDeleteConversation={async (id) => {
+          await deleteConversation(id);
+          setChatConversations((prev) => prev.filter((c) => c.conversation_id !== id));
+          if (activeCodexId === id) {
+            setActiveCodexId(null);
+            setCodexMessages([]);
+          }
         }}
         onNewChat={() => {
           setActiveCodexId(null);
@@ -1712,6 +1763,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           })();
         }}
       />
+      </Suspense>
       </>
     );
   }
@@ -1942,7 +1994,9 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         {/* Center Content: Settings, Tools, Empty State, or Active Chat */}
         {showSettings ? (
           <div className="relative z-10 w-full flex-1 overflow-hidden flex">
-            <SettingsPage userName="George Aziz" onClose={() => setShowSettings(false)} />
+            <Suspense fallback={null}>
+              <SettingsPage userName="George Aziz" onClose={() => setShowSettings(false)} />
+            </Suspense>
           </div>
         ) : activeNav === "tools" ? (
           <div className="relative z-10 w-full flex-1 overflow-hidden flex">

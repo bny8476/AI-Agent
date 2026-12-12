@@ -44,6 +44,10 @@ class PickFolderResponse(BaseModel):
     name: Optional[str] = None
 
 
+class OpenExplorerRequest(BaseModel):
+    workspace_token: str
+
+
 class TerminalRunRequest(BaseModel):
     command: str
 
@@ -92,6 +96,26 @@ def pick_workspace_folder(
         return PickFolderResponse(cancelled=False, workspace_token=token, name=name)
     except TerminalSecurityError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/open-explorer")
+def open_workspace_in_explorer(
+    payload: OpenExplorerRequest,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> dict[str, bool]:
+    try:
+        folder_path = manager.resolve_workspace(current_user.user_id, payload.workspace_token)
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    try:
+        subprocess.Popen(["explorer.exe", folder_path])
+        return {"opened": True}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to open Windows Explorer.",
+        ) from exc
 
 
 @router.post("/sessions", response_model=TerminalSessionOut, status_code=status.HTTP_201_CREATED)

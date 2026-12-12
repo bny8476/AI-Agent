@@ -48,6 +48,16 @@ export async function pickWorkspaceFolder(): Promise<PickFolderResponse> {
   return res.json() as Promise<PickFolderResponse>;
 }
 
+export async function openWorkspaceInExplorer(workspaceToken: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/terminal/open-explorer`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ workspace_token: workspaceToken }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to open in Explorer"));
+}
+
 export async function createTerminalSession(
   projectId?: string | null,
   workspaceToken?: string | null

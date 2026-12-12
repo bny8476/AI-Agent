@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { FileChangeProposal } from "../../services/api";
 import {
+  closeTerminalSession,
   createTerminalSession,
   getTerminalOutput,
+  openWorkspaceInExplorer,
   pickWorkspaceFolder,
   runTerminalCommand,
 } from "../../services/terminal";
@@ -15,10 +17,13 @@ import {
   Folder,
   Globe,
   MessageSquare,
+  MoreHorizontal,
   NotebookPen,
   PanelLeft,
   PanelRight,
   Paperclip,
+  Pencil,
+  Pin,
   Plus,
   Search,
   Send,
@@ -26,6 +31,7 @@ import {
   Square,
   SquarePen,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -47,6 +53,7 @@ export interface CodexRecentChat {
   id: string;
   title: string;
   project_id: string | null;
+  pinned?: boolean;
 }
 
 interface CodexAttachment {
@@ -66,6 +73,41 @@ const SUPPORTED_ATTACHMENT_EXTS = new Set([
 const MAX_CHARS_PER_FILE = 8000;
 const MAX_TOTAL_ATTACHMENT_CHARS = 24000;
 
+const SLASH_COMMANDS = [
+  { id: "new", label: "/new", description: "Start a new Codex chat" },
+  { id: "terminal", label: "/terminal", description: "Open Terminal sidebar" },
+  { id: "notes", label: "/notes", description: "Open Notes scratchpad" },
+  { id: "browser", label: "/browser", description: "Open Browser sidebar" },
+  { id: "clear", label: "/clear", description: "Remove active workspace from sidebar (files stay on disk)" },
+  { id: "shortcuts", label: "/shortcuts", description: "Show keyboard shortcuts" },
+] as const;
+
+const MENTION_ITEMS = [
+  { id: "codex", label: "@codex", description: "Codex coding assistant", kind: "Agent" },
+  { id: "assistant", label: "@assistant", description: "General assistant", kind: "Agent" },
+] as const;
+
+type PromptMenuState = {
+  type: "slash" | "mention";
+  query: string;
+  start: number;
+  end: number;
+} | null;
+
+function detectPromptTrigger(value: string, caret: number): PromptMenuState {
+  const before = value.slice(0, caret);
+  const lastWs = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\n"), before.lastIndexOf("\t"));
+  const start = lastWs + 1;
+  const token = before.slice(start);
+  if (token.startsWith("/") && !token.slice(1).includes("/")) {
+    return { type: "slash", query: token.slice(1).toLowerCase(), start, end: caret };
+  }
+  if (token.startsWith("@") && !token.slice(1).includes("@")) {
+    return { type: "mention", query: token.slice(1).toLowerCase(), start, end: caret };
+  }
+  return null;
+}
+
 interface CodexWorkspaceProps {
   projectId: string | null;
   projectName: string | null;
@@ -74,6 +116,9 @@ interface CodexWorkspaceProps {
   recentConversations?: CodexRecentChat[];
   activeConversationId?: string | null;
   onSelectConversation?: (conversationId: string) => void;
+  onRenameConversation?: (conversationId: string, title: string) => Promise<void> | void;
+  onPinConversation?: (conversationId: string, pinned: boolean) => Promise<void> | void;
+  onDeleteConversation?: (conversationId: string) => Promise<void> | void;
   onNewChat?: () => void;
   onOpenShortcuts?: () => void;
   chatStatus?: "idle" | "sending" | "receiving" | "completed" | "error";
@@ -96,6 +141,9 @@ export function CodexWorkspace({
   recentConversations = [],
   activeConversationId = null,
   onSelectConversation,
+  onRenameConversation,
+  onPinConversation,
+  onDeleteConversation,
   onNewChat,
   onOpenShortcuts,
   chatStatus = "idle",
@@ -117,6 +165,9 @@ export function CodexWorkspace({
   const [urlInput, setUrlInput] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
   const [termSessionId, setTermSessionId] = useState<string | null>(null);
+  const termSessionIdRef = useRef<string | null>(null);
+  const workspaceGenRef = useRef(0);
+  const unmountCleanupTimerRef = useRef<number | null>(null);
   const [termCmd, setTermCmd] = useState("");
   const [termOutput, setTermOutput] = useState<string | null>(null);
   const [termBusy, setTermBusy] = useState(false);
@@ -132,7 +183,13 @@ export function CodexWorkspace({
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [recentExpanded, setRecentExpanded] = useState(true);
+  const [recentMenuId, setRecentMenuId] = useState<string | null>(null);
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const [input, setInput] = useState("");
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [promptMenu, setPromptMenu] = useState<PromptMenuState>(null);
+  const [menuIndex, setMenuIndex] = useState(0);
   const [attachments, setAttachments] = useState<CodexAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const attachInputRef = useRef<HTMLInputElement | null>(null);
@@ -152,6 +209,14 @@ export function CodexWorkspace({
   });
   const [wsError, setWsError] = useState<string | null>(null);
   const [wsPicking, setWsPicking] = useState(false);
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [pinnedWorkspaceName, setPinnedWorkspaceName] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("mycodeai_codex_pinned_ws");
+    } catch {
+      return null;
+    }
+  });
   const [proposalBusy, setProposalBusy] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -178,6 +243,67 @@ export function CodexWorkspace({
       // ignore storage errors
     }
   }, [notesText]);
+
+  useEffect(() => {
+    if (!wsMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setWsMenuOpen(false);
+    };
+    const onClick = () => setWsMenuOpen(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("click", onClick);
+    };
+  }, [wsMenuOpen]);
+
+  useEffect(() => {
+    if (!promptMenu) return;
+    const onClick = () => setPromptMenu(null);
+    window.addEventListener("click", onClick);
+    return () => window.removeEventListener("click", onClick);
+  }, [promptMenu]);
+
+  const filteredSlash =
+    promptMenu?.type === "slash"
+      ? SLASH_COMMANDS.filter((c) => c.label.slice(1).includes(promptMenu.query))
+      : [];
+  const filteredMentions =
+    promptMenu?.type === "mention"
+      ? MENTION_ITEMS.filter((m) => m.label.slice(1).includes(promptMenu.query))
+      : [];
+
+  const executeSlashCommand = (cmdId: string) => {
+    if (promptMenu) {
+      const nextVal = input.slice(0, promptMenu.start) + input.slice(promptMenu.end);
+      setInput(nextVal);
+    }
+    setPromptMenu(null);
+    setMenuIndex(0);
+    if (cmdId === "new") (onNewChat ?? onSwitchToChat)();
+    else if (cmdId === "terminal") setActiveTabView("terminal", "Terminal");
+    else if (cmdId === "notes") setActiveTabView("notes", "Notes");
+    else if (cmdId === "browser") setActiveTabView("browser", "Browser");
+    else if (cmdId === "clear") handleClearFolder();
+    else if (cmdId === "shortcuts") onOpenShortcuts?.();
+  };
+
+  const insertMention = (label: string) => {
+    if (!promptMenu) return;
+    const before = input.slice(0, promptMenu.start);
+    const after = input.slice(promptMenu.end);
+    const inserted = `${label} `;
+    const nextVal = `${before}${inserted}${after}`;
+    const nextCaret = before.length + inserted.length;
+    setInput(nextVal);
+    setPromptMenu(null);
+    setMenuIndex(0);
+    requestAnimationFrame(() => {
+      composerRef.current?.focus();
+      composerRef.current?.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
 
   const activeRightTab =
     rightTabs.find((t) => t.id === activeRightTabId) ?? rightTabs[0];
@@ -233,6 +359,36 @@ export function CodexWorkspace({
     }
   };
 
+  useEffect(() => {
+    termSessionIdRef.current = termSessionId;
+  }, [termSessionId]);
+
+  useEffect(() => {
+    if (unmountCleanupTimerRef.current !== null) {
+      window.clearTimeout(unmountCleanupTimerRef.current);
+      unmountCleanupTimerRef.current = null;
+    }
+    return () => {
+      unmountCleanupTimerRef.current = window.setTimeout(() => {
+        workspaceGenRef.current += 1;
+        const sid = termSessionIdRef.current;
+        termSessionIdRef.current = null;
+        if (sid) {
+          void closeTerminalSession(sid).catch(() => {});
+        }
+      }, 0);
+    };
+  }, []);
+
+  const closeCurrentTerminalSession = () => {
+    const sid = termSessionIdRef.current;
+    termSessionIdRef.current = null;
+    setTermSessionId(null);
+    if (sid) {
+      void closeTerminalSession(sid).catch(() => {});
+    }
+  };
+
   const handleRunTerminal = async () => {
     const cmd = termCmd.trim();
     if (!cmd || termBusy) return;
@@ -241,21 +397,33 @@ export function CodexWorkspace({
       return;
     }
     setTermBusy(true);
+    const gen = workspaceGenRef.current;
     try {
-      let sid = termSessionId;
+      let sid = termSessionIdRef.current;
       if (!sid) {
         const created = await createTerminalSession(projectId, activeWorkspaceToken);
+        if (gen !== workspaceGenRef.current) {
+          void closeTerminalSession(created.session_id).catch(() => {});
+          return;
+        }
         sid = created.session_id;
+        termSessionIdRef.current = sid;
         setTermSessionId(sid);
       }
       const res = await runTerminalCommand(sid, cmd);
+      if (gen !== workspaceGenRef.current) return;
       const outRes = await getTerminalOutput(sid);
+      if (gen !== workspaceGenRef.current) return;
       const combined = [outRes.stdout, outRes.stderr].filter(Boolean).join("\n");
       setTermOutput(combined || `(exit ${res.exit_code ?? 0})`);
     } catch (err) {
-      setTermOutput(err instanceof Error ? err.message : "Command failed.");
+      if (gen === workspaceGenRef.current) {
+        setTermOutput(err instanceof Error ? err.message : "Command failed.");
+      }
     } finally {
-      setTermBusy(false);
+      if (gen === workspaceGenRef.current) {
+        setTermBusy(false);
+      }
     }
   };
 
@@ -357,9 +525,10 @@ export function CodexWorkspace({
       if (res.cancelled || !res.workspace_token) {
         return;
       }
+      workspaceGenRef.current += 1;
+      closeCurrentTerminalSession();
       setActiveWorkspaceToken(res.workspace_token);
       setActiveWorkspaceName(res.name ?? "Workspace");
-      setTermSessionId(null);
       setTermOutput(null);
       try {
         sessionStorage.setItem("mycodeai_codex_ws_token", res.workspace_token);
@@ -375,9 +544,10 @@ export function CodexWorkspace({
   };
 
   const handleClearFolder = () => {
+    workspaceGenRef.current += 1;
+    closeCurrentTerminalSession();
     setActiveWorkspaceToken(null);
     setActiveWorkspaceName(null);
-    setTermSessionId(null);
     setTermOutput(null);
     setWsError(null);
     try {
@@ -521,22 +691,96 @@ export function CodexWorkspace({
           {projectsExpanded && (
             <>
               {activeWorkspaceName || projectName || projectId ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-[#181b22] px-2.5 py-1.5 text-xs text-white">
+                <div className="group relative flex items-center justify-between gap-2 rounded-lg bg-[#181b22] px-2.5 py-1.5 text-xs text-white">
                   <div className="flex items-center gap-2 min-w-0">
                     <Folder size={14} className="text-[#9ca3af] shrink-0" />
                     <span className="truncate font-medium">
                       {activeWorkspaceName || projectName || `Project ${projectId}`}
                     </span>
+                    {pinnedWorkspaceName &&
+                      pinnedWorkspaceName ===
+                        (activeWorkspaceName || projectName || `Project ${projectId}`) && (
+                        <Pin size={11} className="shrink-0 text-[#9ca3af]" />
+                      )}
                   </div>
-                  {activeWorkspaceToken && (
-                    <button
-                      type="button"
-                      onClick={handleClearFolder}
-                      className="text-[#6b7280] hover:text-white shrink-0"
-                      title="Close folder"
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setWsMenuOpen((v) => !v);
+                    }}
+                    className={`rounded p-0.5 text-[#6b7280] hover:bg-[#262b36] hover:text-white shrink-0 ${
+                      wsMenuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                    }`}
+                    title="Workspace options"
+                  >
+                    <MoreHorizontal size={13} />
+                  </button>
+
+                  {wsMenuOpen && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute right-1 top-8 z-40 w-40 rounded-lg border border-[#262b36] bg-[#161920] p-1 shadow-lg"
                     >
-                      <X size={12} />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const label =
+                            activeWorkspaceName || projectName || `Project ${projectId}`;
+                          const next = pinnedWorkspaceName === label ? null : label;
+                          setPinnedWorkspaceName(next);
+                          try {
+                            if (next) {
+                              localStorage.setItem("mycodeai_codex_pinned_ws", next);
+                            } else {
+                              localStorage.removeItem("mycodeai_codex_pinned_ws");
+                            }
+                          } catch {
+                            // ignore storage errors
+                          }
+                          setWsMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[#e5e7eb] hover:bg-[#222732]"
+                      >
+                        <Pin size={12} className="text-[#9ca3af]" />
+                        <span>
+                          {pinnedWorkspaceName ===
+                          (activeWorkspaceName || projectName || `Project ${projectId}`)
+                            ? "Unpin"
+                            : "Pin"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsMenuOpen(false);
+                          if (!activeWorkspaceToken) {
+                            setWsError("Open a folder first to open in Explorer.");
+                            return;
+                          }
+                          void openWorkspaceInExplorer(activeWorkspaceToken).catch((err) => {
+                            setWsError(
+                              err instanceof Error ? err.message : "Failed to open Explorer."
+                            );
+                          });
+                        }}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[#e5e7eb] hover:bg-[#222732]"
+                      >
+                        <Folder size={12} className="text-[#9ca3af]" />
+                        <span>Open in Explorer</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsMenuOpen(false);
+                          handleClearFolder();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-red-400 hover:bg-[#222732]"
+                      >
+                        <Trash2 size={12} />
+                        <span>Remove project</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               ) : (
@@ -571,21 +815,110 @@ export function CodexWorkspace({
                 <ul className="space-y-0.5">
                   {projectRecentChats.map((chat) => {
                     const isActive = chat.id === activeConversationId;
+                    const isMenuOpen = recentMenuId === chat.id;
+                    const isRenaming = renamingChatId === chat.id;
                     return (
-                      <li key={chat.id}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectConversation?.(chat.id)}
-                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                            isActive
-                              ? "bg-[#1d212a] text-white font-medium"
-                              : "text-[#9ca3af] hover:bg-[#181b22] hover:text-[#e5e7eb]"
-                          }`}
-                          title={chat.title}
-                        >
-                          <MessageSquare size={13} className="shrink-0 text-[#6b7280]" />
-                          <span className="truncate">{chat.title}</span>
-                        </button>
+                      <li key={chat.id} className="group relative">
+                        {isRenaming ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const trimmed = renameValue.trim();
+                              if (trimmed && onRenameConversation) {
+                                void onRenameConversation(chat.id, trimmed);
+                              }
+                              setRenamingChatId(null);
+                            }}
+                            className="px-1 py-0.5"
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                  setRenamingChatId(null);
+                                }
+                              }}
+                              onBlur={() => setRenamingChatId(null)}
+                              className="w-full rounded border border-[#3b4252] bg-[#161920] px-2 py-1 text-xs text-white focus:outline-none select-text"
+                            />
+                          </form>
+                        ) : (
+                          <div
+                            className={`flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-xs transition-colors ${
+                              isActive
+                                ? "bg-[#1d212a] text-white font-medium"
+                                : "text-[#9ca3af] hover:bg-[#181b22] hover:text-[#e5e7eb]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onSelectConversation?.(chat.id)}
+                              className="flex flex-1 items-center gap-2 min-w-0 text-left"
+                              title={chat.title}
+                            >
+                              <MessageSquare size={13} className="shrink-0 text-[#6b7280]" />
+                              <span className="truncate">{chat.title}</span>
+                              {chat.pinned && (
+                                <Pin size={11} className="shrink-0 text-[#9ca3af]" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRecentMenuId(isMenuOpen ? null : chat.id);
+                              }}
+                              className={`rounded p-0.5 text-[#6b7280] hover:bg-[#262b36] hover:text-white shrink-0 ${
+                                isMenuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                              }`}
+                              title="More options"
+                            >
+                              <MoreHorizontal size={13} />
+                            </button>
+                          </div>
+                        )}
+
+                        {isMenuOpen && (
+                          <div className="absolute right-1 top-8 z-40 w-32 rounded-lg border border-[#262b36] bg-[#161920] p-1 shadow-lg">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecentMenuId(null);
+                                setRenameValue(chat.title);
+                                setRenamingChatId(chat.id);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[#e5e7eb] hover:bg-[#222732]"
+                            >
+                              <Pencil size={12} className="text-[#9ca3af]" />
+                              <span>Rename</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecentMenuId(null);
+                                void onPinConversation?.(chat.id, !chat.pinned);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-[#e5e7eb] hover:bg-[#222732]"
+                            >
+                              <Pin size={12} className="text-[#9ca3af]" />
+                              <span>{chat.pinned ? "Unpin" : "Pin"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecentMenuId(null);
+                                void onDeleteConversation?.(chat.id);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-red-400 hover:bg-[#222732]"
+                            >
+                              <Trash2 size={12} />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -740,7 +1073,60 @@ export function CodexWorkspace({
 
         {/* Bottom Prompt Composer */}
         <div className="border-t border-[#1f242d] bg-[#0f1115] px-4 py-3 shrink-0">
-          <div className="mx-auto w-full max-w-3xl">
+          <div className="relative mx-auto w-full max-w-3xl">
+            {promptMenu && (filteredSlash.length > 0 || filteredMentions.length > 0) && (
+              <div
+                role="listbox"
+                aria-label={promptMenu.type === "slash" ? "Slash commands" : "Mentions"}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-56 overflow-y-auto rounded-xl border border-[#262b36] bg-[#14171c] p-1 shadow-lg"
+              >
+                {promptMenu.type === "slash"
+                  ? filteredSlash.map((cmd, idx) => (
+                      <button
+                        key={cmd.id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === menuIndex}
+                        onClick={() => executeSlashCommand(cmd.id)}
+                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          idx === menuIndex
+                            ? "bg-[#1d212a] text-white"
+                            : "text-[#d1d5db] hover:bg-[#1a1e25]"
+                        }`}
+                      >
+                        <span className="font-mono font-medium text-white">{cmd.label}</span>
+                        <span className="truncate text-[11px] text-[#9ca3af]">
+                          {cmd.description}
+                        </span>
+                      </button>
+                    ))
+                  : filteredMentions.map((item, idx) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === menuIndex}
+                        onClick={() => insertMention(item.label)}
+                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          idx === menuIndex
+                            ? "bg-[#1d212a] text-white"
+                            : "text-[#d1d5db] hover:bg-[#1a1e25]"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="font-mono font-medium text-white">{item.label}</span>
+                          <span className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[10px] text-[#9ca3af]">
+                            {item.kind}
+                          </span>
+                        </span>
+                        <span className="truncate text-[11px] text-[#9ca3af]">
+                          {item.description}
+                        </span>
+                      </button>
+                    ))}
+              </div>
+            )}
             <div className="flex flex-col gap-2 rounded-xl border border-[#262b36] bg-[#14171c] p-2.5 focus-within:border-[#3b4252]">
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 px-1">
@@ -790,10 +1176,51 @@ export function CodexWorkspace({
               )}
 
               <textarea
+                ref={composerRef}
                 rows={1}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setInput(val);
+                  const caret = e.target.selectionStart ?? val.length;
+                  const nextMenu = detectPromptTrigger(val, caret);
+                  setPromptMenu(nextMenu);
+                  setMenuIndex(0);
+                }}
                 onKeyDown={(e) => {
+                  const items =
+                    promptMenu?.type === "slash"
+                      ? filteredSlash
+                      : promptMenu?.type === "mention"
+                        ? filteredMentions
+                        : [];
+                  if (promptMenu && items.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setMenuIndex((i) => (i + 1) % items.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setMenuIndex((i) => (i - 1 + items.length) % items.length);
+                      return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      const chosen = items[menuIndex];
+                      if (chosen) {
+                        if (promptMenu.type === "slash") executeSlashCommand(chosen.id);
+                        else insertMention(chosen.label);
+                      }
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setPromptMenu(null);
+                      return;
+                    }
+                  }
                   if ((e.key === "Enter" && !e.shiftKey) || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
                     e.preventDefault();
                     void handleSubmit();
