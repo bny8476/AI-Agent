@@ -150,3 +150,80 @@ export async function closeTerminalSession(sessionId: string): Promise<void> {
     throw new Error(await parseError(res, "Failed to close terminal session"));
   }
 }
+
+export interface CommandApprovalRecord {
+  approval_id: string;
+  workspace_token: string;
+  working_directory: string;
+  command: string;
+  category: string;
+  npm_packages: string[];
+  status: "pending" | "approved" | "rejected" | "executed" | "failed" | "expired";
+  session_id?: string | null;
+  exit_code?: number | null;
+  output?: string;
+  error?: string | null;
+}
+
+export async function requestCommandApproval(
+  workspaceToken: string,
+  command: string
+): Promise<CommandApprovalRecord> {
+  const res = await fetch(`${API_BASE}/terminal/approvals`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ workspace_token: workspaceToken, command }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "Failed to request command approval"));
+  return res.json() as Promise<CommandApprovalRecord>;
+}
+
+export async function approveCommand(approvalId: string): Promise<CommandApprovalRecord> {
+  const res = await fetch(
+    `${API_BASE}/terminal/approvals/${encodeURIComponent(approvalId)}/approve`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to approve command"));
+  return res.json() as Promise<CommandApprovalRecord>;
+}
+
+export async function rejectCommand(approvalId: string): Promise<CommandApprovalRecord> {
+  const res = await fetch(
+    `${API_BASE}/terminal/approvals/${encodeURIComponent(approvalId)}/reject`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to reject command"));
+  return res.json() as Promise<CommandApprovalRecord>;
+}
+
+export async function executeApprovedCommand(
+  approvalId: string,
+  workspaceToken: string,
+  command: string,
+  sessionId?: string
+): Promise<CommandApprovalRecord> {
+  const res = await fetch(
+    `${API_BASE}/terminal/approvals/${encodeURIComponent(approvalId)}/execute`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({
+        workspace_token: workspaceToken,
+        command,
+        session_id: sessionId,
+      }),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Failed to execute approved command"));
+  return res.json() as Promise<CommandApprovalRecord>;
+}

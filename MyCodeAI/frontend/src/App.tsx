@@ -25,6 +25,15 @@ import {
   X,
 } from "lucide-react";
 import { ASSETS } from "./assets";
+import {
+  DiffProposalRecord,
+  FileChangeInput,
+  proposeCodexDiff,
+} from "./services/api";
+import {
+  CommandApprovalRecord,
+  requestCommandApproval,
+} from "./services/terminal";
 import { RagMode, WebSearchSource } from "./types/chat";
 import {
   deleteRagDocument,
@@ -60,6 +69,8 @@ import {
   updateConversation as updateBackendConversation,
   updateMessageFeedback,
   editConversationMessage,
+  regenerateAssistantMessage,
+  selectMessageBranch,
 } from "./services/conversations";
 import {
   applyCodexEdit,
@@ -335,6 +346,64 @@ export default function App() {
       return null;
     }
   });
+  const [activeDiffProposal, setActiveDiffProposal] = useState<DiffProposalRecord | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [activeCommandApproval, setActiveCommandApproval] = useState<CommandApprovalRecord | null>(null);
+
+  useEffect(() => {
+    setActiveDiffProposal(null);
+    setDiffError(null);
+    setActiveCommandApproval(null);
+  }, [activeCodexId]);
+
+  const processCodexReplyProposals = async (replyText: string, wsToken?: string) => {
+    if (!wsToken) return;
+    const fenceRe = /```(?:codex-diff|codex-command|json)\s*\n([\s\S]*?)```/g;
+    let match: RegExpExecArray | null;
+    while ((match = fenceRe.exec(replyText)) !== null) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(match[1].trim());
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== "object") continue;
+      const obj = parsed as Record<string, unknown>;
+      if (obj.type === "codex_diff_proposal" && Array.isArray(obj.changes)) {
+        const validChanges: FileChangeInput[] = obj.changes.filter(
+          (c): c is FileChangeInput =>
+            Boolean(c) &&
+            typeof c === "object" &&
+            typeof (c as FileChangeInput).path === "string" &&
+            typeof (c as FileChangeInput).proposed_content === "string"
+        );
+        if (validChanges.length > 0) {
+          setDiffLoading(true);
+          setDiffError(null);
+          try {
+            const prop = await proposeCodexDiff(wsToken, validChanges);
+            setActiveDiffProposal(prop);
+          } catch (err) {
+            setDiffError(err instanceof Error ? err.message : "Failed to load diff proposal");
+          } finally {
+            setDiffLoading(false);
+          }
+        }
+      } else if (
+        obj.type === "codex_command_proposal" &&
+        typeof obj.command === "string" &&
+        obj.command.trim().length > 0
+      ) {
+        try {
+          const rec = await requestCommandApproval(wsToken, obj.command.trim());
+          setActiveCommandApproval(rec);
+        } catch {
+          // Ignore invalid/blocked command proposals
+        }
+      }
+    }
+  };
 
   useEffect(() => {
     try {
@@ -1638,6 +1707,173 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         projectId={selectedProjectId}
         projectName={selectedProjectName}
         messages={codexMessages}
+        activeDiffProposal={activeDiffProposal}
+        diffLoading={diffLoading}
+        diffError={diffError}
+        onDismissDiff={() => {
+          setActiveDiffProposal(null);
+          setDiffError(null);
+        }}
+        activeCommandApproval={activeCommandApproval}
+        onCommandApprovalUpdated={(updated) => setActiveCommandApproval(updated)}
+        onDismissCommandApproval={() => setActiveCommandApproval(null)}
+        onSelectBranch={async (msgId, branchIndex) => {
+          if (!activeCodexId) return;
+          const updated = await selectMessageBranch(activeCodexId, msgId, branchIndex);
+          const activeBranch = updated.branches?.find(
+            (b) => b.branch_index === updated.branch_index
+          );
+          setCodexMessages((prev) =>
+            prev.map((m) =>
+              m.id === msgId
+                ? {
+                    ...m,
+                    content: updated.content,
+                    model: updated.model ?? undefined,
+                    branch_index: updated.branch_index ?? null,
+                    branch_count: updated.branch_count ?? null,
+                    branches: updated.branches ?? null,
+                    workspace_excerpts: activeBranch?.workspace_excerpts ?? null,
+                  }
+                : m
+            )
+          );
+        }}
+        onRetryMessage={async (_msgId, content, workspaceToken) => {
+          const trimmed = content.trim();
+          if (!trimmed || !activeCodexId || chatStatus === "sending") return;
+          const controller = new AbortController();
+          abortControllerRef.current = controller;
+          setChatStatus("sending");
+          setChatError(null);
+          try {
+            const history = codexMessages.map((m) => ({ role: m.role, content: m.content }));
+            const wsToken = workspaceToken || undefined;
+            const res = await sendChatMessage(
+              {
+                message: trimmed,
+                history,
+                mode: "codex",
+                project_id: selectedProjectId,
+                workspace_token: wsToken,
+              },
+              controller.signal
+            );
+            setCodexMessages((prev) => [
+              ...prev,
+              {
+                id: `codex-a-${Date.now()}`,
+                role: "assistant",
+                content: res.reply,
+                model: res.model,
+                workspace_excerpts: res.workspace_excerpts ?? null,
+              },
+            ]);
+            setChatStatus("completed");
+            void processCodexReplyProposals(res.reply, wsToken);
+            await saveConversationMessage(activeCodexId, {
+              role: "assistant",
+              content: res.reply,
+              model: res.model,
+            });
+          } catch (err: unknown) {
+            if (err instanceof DOMException && err.name === "AbortError") {
+              setChatStatus("idle");
+              return;
+            }
+            setChatError(err instanceof Error ? err.message : "Codex retry failed.");
+            setChatStatus("error");
+          } finally {
+            abortControllerRef.current = null;
+          }
+        }}
+        onRegenerateMessage={async (msgId, workspaceToken) => {
+          if (!activeCodexId || chatStatus === "sending") return;
+          const idx = codexMessages.findIndex((m) => m.id === msgId);
+          if (idx <= 0) return;
+          let userIdx = -1;
+          for (let i = idx - 1; i >= 0; i--) {
+            if (codexMessages[i].role === "user") {
+              userIdx = i;
+              break;
+            }
+          }
+          if (userIdx === -1) return;
+          const promptText = codexMessages[userIdx].content.trim();
+          if (!promptText) return;
+          const controller = new AbortController();
+          abortControllerRef.current = controller;
+          setChatStatus("sending");
+          setChatError(null);
+          try {
+            const history = codexMessages.slice(0, userIdx).map((m) => ({
+              role: m.role,
+              content: m.content,
+            }));
+            const wsToken = workspaceToken || undefined;
+            const res = await sendChatMessage(
+              {
+                message: promptText,
+                history,
+                mode: "codex",
+                project_id: selectedProjectId,
+                workspace_token: wsToken,
+              },
+              controller.signal
+            );
+            setCodexMessages((prev) =>
+              prev.map((m) =>
+                m.id === msgId
+                  ? {
+                      ...m,
+                      content: res.reply,
+                      model: res.model,
+                      workspace_excerpts: res.workspace_excerpts ?? null,
+                    }
+                  : m
+              )
+            );
+            setChatStatus("completed");
+            void processCodexReplyProposals(res.reply, wsToken);
+            await regenerateAssistantMessage(
+              activeCodexId,
+              msgId,
+              res.reply,
+              res.model,
+              res.workspace_excerpts ?? null
+            );
+            const refreshed = await listConversationMessages(activeCodexId);
+            const updatedMsg = refreshed.find((m) => m.message_id === msgId);
+            if (updatedMsg) {
+              setCodexMessages((prev) =>
+                prev.map((m) =>
+                  m.id === msgId
+                    ? {
+                        ...m,
+                        content: updatedMsg.content,
+                        model: updatedMsg.model ?? m.model,
+                        branch_index: updatedMsg.branch_index ?? null,
+                        branch_count: updatedMsg.branch_count ?? null,
+                        branches: updatedMsg.branches ?? null,
+                        workspace_excerpts:
+                          updatedMsg.branches?.[updatedMsg.branch_index ?? 0]
+                            ?.workspace_excerpts ?? m.workspace_excerpts,
+                      }
+                    : m
+                )
+              );
+            }
+          } catch (err: unknown) {
+            if (err instanceof DOMException && err.name === "AbortError") {
+              setChatStatus("idle");
+              return;
+            }
+            setChatError(err instanceof Error ? err.message : "Codex regenerate failed.");
+            setChatStatus("error");
+          } finally {
+            abortControllerRef.current = null;
+          }
+        }}
         recentConversations={chatConversations
           .filter((c) => c.mode === "codex")
           .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
@@ -1696,7 +1932,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         chatError={chatError}
         onSwitchToChat={() => setAppMode("chat")}
         onStopGeneration={handleStopGeneration}
-        onSendMessage={(text) => {
+        onSendMessage={(text, workspaceToken) => {
           if (chatStatus === "sending" || chatStatus === "receiving") return;
           const trimmed = text.trim();
           if (!trimmed) return;
@@ -1724,12 +1960,14 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 setChatConversations((prev) => [created, ...prev]);
               }
               await saveConversationMessage(convId, { role: "user", content: trimmed });
+              const wsToken = workspaceToken || undefined;
               const res = await sendChatMessage(
                 {
                   message: trimmed,
                   history,
                   mode: "codex",
                   project_id: selectedProjectId,
+                  workspace_token: wsToken,
                 },
                 controller.signal
               );
@@ -1740,9 +1978,11 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                   role: "assistant",
                   content: res.reply,
                   model: res.model,
+                  workspace_excerpts: res.workspace_excerpts ?? null,
                 },
               ]);
               setChatStatus("completed");
+              void processCodexReplyProposals(res.reply, wsToken);
               await saveConversationMessage(convId, {
                 role: "assistant",
                 content: res.reply,

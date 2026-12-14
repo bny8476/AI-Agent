@@ -227,3 +227,113 @@ export async function runCodexTests(
   if (!res.ok) throw new Error(`Failed to run tests (${res.status})`);
   return res.json() as Promise<TestRunResult>;
 }
+
+export interface DiffHunk {
+  hunk_id: string;
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  lines: string[];
+  additions: number;
+  removals: number;
+}
+
+export interface FileDiffProposal {
+  path: string;
+  original_hash: string;
+  proposed_hash: string;
+  unified_diff: string;
+  hunks: DiffHunk[];
+  additions: number;
+  removals: number;
+  status: "modified" | "added" | "deleted";
+}
+
+export interface DiffProposalRecord {
+  proposal_id: string;
+  owner_id: string;
+  workspace_token: string;
+  workspace_root: string;
+  files: FileDiffProposal[];
+  total_additions: number;
+  total_removals: number;
+  status: string;
+  created_at: number;
+}
+
+export interface DiffApplyResponse {
+  proposal_id: string;
+  snapshot_id: string;
+  applied_files: string[];
+  applied_hunk_ids: string[];
+}
+
+export interface DiffRollbackResponse {
+  snapshot_id: string;
+  restored_files: string[];
+}
+
+async function extractErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = await res.json();
+    if (data && typeof data.detail === "string") return data.detail;
+  } catch {
+    // ignore parse errors
+  }
+  return `${fallback} (${res.status})`;
+}
+
+export interface FileChangeInput {
+  path: string;
+  proposed_content: string;
+  summary?: string;
+}
+
+export async function proposeCodexDiff(
+  workspaceToken: string,
+  changes: FileChangeInput[]
+): Promise<DiffProposalRecord> {
+  const res = await fetch(`${API_BASE}/codex/diff/propose`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ workspace_token: workspaceToken, changes }),
+  });
+  if (!res.ok) throw new Error(await extractErrorDetail(res, "Failed to propose diff"));
+  return res.json() as Promise<DiffProposalRecord>;
+}
+
+export async function getCodexDiff(proposalId: string): Promise<DiffProposalRecord> {
+  const res = await fetch(`${API_BASE}/codex/diff/${encodeURIComponent(proposalId)}`, {
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) throw new Error(await extractErrorDetail(res, "Failed to load diff proposal"));
+  return res.json() as Promise<DiffProposalRecord>;
+}
+
+export async function applyCodexDiff(
+  proposalId: string,
+  approved: boolean,
+  selectedHunkIds: string[]
+): Promise<DiffApplyResponse> {
+  const res = await fetch(`${API_BASE}/codex/diff/${encodeURIComponent(proposalId)}/apply`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ approved, selected_hunk_ids: selectedHunkIds }),
+  });
+  if (!res.ok) throw new Error(await extractErrorDetail(res, "Failed to apply diff"));
+  return res.json() as Promise<DiffApplyResponse>;
+}
+
+export async function rollbackCodexDiff(snapshotId: string): Promise<DiffRollbackResponse> {
+  const res = await fetch(`${API_BASE}/codex/diff/${encodeURIComponent(snapshotId)}/rollback`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+  });
+  if (!res.ok) throw new Error(await extractErrorDetail(res, "Failed to rollback changes"));
+  return res.json() as Promise<DiffRollbackResponse>;
+}

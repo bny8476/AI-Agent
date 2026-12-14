@@ -179,6 +179,9 @@ class LocalLLMProvider(LLMProvider):
             usage["prompt_tokens"] = data["prompt_eval_count"]
         if "eval_count" in data:
             usage["completion_tokens"] = data["eval_count"]
+        for key in ("done", "done_reason", "prompt_eval_duration", "eval_duration", "total_duration"):
+            if key in data:
+                usage[key] = data[key]
 
         final_content = _extract_final_answer(data["message"]["content"])
         if not final_content.strip():

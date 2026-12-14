@@ -12,6 +12,7 @@ export interface ChatRequest {
   history: ChatMessage[];
   mode?: AppMode;
   project_id?: string | null;
+  workspace_token?: string;
   web_search?: boolean;
   rag_mode?: RagMode;
   rag_document_id?: string | null;
@@ -22,6 +23,12 @@ export interface WebSearchSource {
   url: string;
   snippet?: string;
   source?: string;
+}
+
+export interface WorkspaceExcerptItem {
+  path: string;
+  excerpt: string;
+  truncated: boolean;
 }
 
 export interface ChatResponse {
@@ -35,6 +42,7 @@ export interface ChatResponse {
   web_search_error?: string | null;
   rag_used?: boolean;
   rag_error?: string | null;
+  workspace_excerpts?: WorkspaceExcerptItem[] | null;
 }
 
 export interface HealthResponse {

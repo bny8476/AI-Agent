@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { FileChangeProposal } from "../../services/api";
 import {
+  DiffApplyResponse,
+  DiffProposalRecord,
+  DiffRollbackResponse,
+  FileChangeProposal,
+} from "../../services/api";
+import { CodexDiffReview } from "./CodexDiffReview";
+import { CodexCommandApproval } from "./CodexCommandApproval";
+import {
+  CommandApprovalRecord,
   closeTerminalSession,
   createTerminalSession,
   getTerminalOutput,
@@ -8,11 +16,16 @@ import {
   pickWorkspaceFolder,
   runTerminalCommand,
 } from "../../services/terminal";
+import { MessageBranchItem } from "../../services/conversations";
 import { MarkdownRenderer } from "../Chat/MarkdownRenderer";
+import { MessageActions } from "../ui/message-actions";
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Code2,
+  Copy,
   FileText,
   Folder,
   Globe,
@@ -25,6 +38,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   Send,
   SlidersHorizontal,
@@ -47,6 +61,11 @@ export interface CodexMessage {
   role: "user" | "assistant";
   content: string;
   model?: string;
+  rating?: "up" | "down" | null;
+  workspace_excerpts?: { path: string; excerpt: string; truncated: boolean }[] | null;
+  branch_index?: number | null;
+  branch_count?: number | null;
+  branches?: MessageBranchItem[] | null;
 }
 
 export interface CodexRecentChat {
@@ -123,13 +142,31 @@ interface CodexWorkspaceProps {
   onOpenShortcuts?: () => void;
   chatStatus?: "idle" | "sending" | "receiving" | "completed" | "error";
   chatError?: string | null;
-  onSendMessage?: (text: string) => void;
+  onSendMessage?: (text: string, workspaceToken?: string | null) => void;
+  onRetryMessage?: (messageId: string, content: string, workspaceToken?: string | null) => void;
+  onEditMessage?: (
+    messageId: string,
+    newContent: string,
+    workspaceToken?: string | null
+  ) => Promise<void> | void;
+  onRegenerateMessage?: (assistantMessageId: string, workspaceToken?: string | null) => void;
+  onRateMessage?: (messageId: string, next: "up" | "down" | null) => Promise<void> | void;
   onStopGeneration?: () => void;
   onRegisterProject?: (name: string, workspacePath: string) => Promise<void>;
   onReadFile?: (projectId: string, path: string) => Promise<string>;
   activeProposals?: FileChangeProposal[];
   onApproveProposals?: (proposals: FileChangeProposal[]) => Promise<void>;
   onRejectProposals?: () => void;
+  activeDiffProposal?: DiffProposalRecord | null;
+  diffLoading?: boolean;
+  diffError?: string | null;
+  onDismissDiff?: () => void;
+  onDiffApplied?: (result: DiffApplyResponse) => void;
+  onDiffRolledBack?: (result: DiffRollbackResponse) => void;
+  activeCommandApproval?: CommandApprovalRecord | null;
+  onCommandApprovalUpdated?: (record: CommandApprovalRecord) => void;
+  onDismissCommandApproval?: () => void;
+  onSelectBranch?: (messageId: string, branchIndex: number) => Promise<void>;
   onSwitchToChat: () => void;
   logoSrc?: string;
 }
@@ -149,10 +186,24 @@ export function CodexWorkspace({
   chatStatus = "idle",
   chatError = null,
   onSendMessage,
+  onRetryMessage,
+  onEditMessage,
+  onRegenerateMessage,
+  onRateMessage,
   onStopGeneration,
   activeProposals = [],
   onApproveProposals,
   onRejectProposals,
+  activeDiffProposal = null,
+  diffLoading = false,
+  diffError = null,
+  onDismissDiff,
+  onDiffApplied,
+  onDiffRolledBack,
+  activeCommandApproval = null,
+  onCommandApprovalUpdated,
+  onDismissCommandApproval,
+  onSelectBranch,
   onSwitchToChat,
   logoSrc,
 }: CodexWorkspaceProps) {
@@ -187,6 +238,9 @@ export function CodexWorkspace({
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [input, setInput] = useState("");
+  const [editingCodexMsgId, setEditingCodexMsgId] = useState<string | null>(null);
+  const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
+  const [branchBusyMsgId, setBranchBusyMsgId] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [promptMenu, setPromptMenu] = useState<PromptMenuState>(null);
   const [menuIndex, setMenuIndex] = useState(0);
@@ -228,6 +282,7 @@ export function CodexWorkspace({
   useEffect(() => {
     setAttachments([]);
     setAttachError(null);
+    setEditingCodexMsgId(null);
   }, [activeConversationId]);
 
   useEffect(() => {
@@ -494,7 +549,14 @@ export function CodexWorkspace({
       });
       finalPrompt = [trimmed, ...blocks].filter(Boolean).join("\n\n");
     }
-    onSendMessage(finalPrompt);
+    if (editingCodexMsgId && onEditMessage) {
+      const targetId = editingCodexMsgId;
+      setEditingCodexMsgId(null);
+      setInput("");
+      void onEditMessage(targetId, finalPrompt, activeWorkspaceToken);
+      return;
+    }
+    onSendMessage(finalPrompt, activeWorkspaceToken);
     setInput("");
   };
 
@@ -991,7 +1053,9 @@ export function CodexWorkspace({
               messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+                  className={`group flex flex-col gap-1 ${
+                    msg.role === "user" ? "items-end" : "items-start"
+                  }`}
                 >
                   <div
                     className={`max-w-[85%] rounded-xl px-4 py-3 text-sm leading-relaxed break-words overflow-x-auto ${
@@ -1006,6 +1070,135 @@ export function CodexWorkspace({
                       msg.content
                     )}
                   </div>
+                  {msg.role === "assistant" &&
+                    Array.isArray(msg.workspace_excerpts) &&
+                    msg.workspace_excerpts.length > 0 && (
+                      <details className="w-full rounded-md border border-zinc-800 bg-[#0d1117] text-xs text-zinc-300">
+                        <summary className="cursor-pointer select-none px-3 py-1.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-200">
+                          Retrieved Source Excerpt ({msg.workspace_excerpts.length})
+                        </summary>
+                        <div className="border-t border-zinc-800 divide-y divide-zinc-800/80 max-h-72 overflow-y-auto">
+                          {msg.workspace_excerpts.map((item, idx) => (
+                            <div key={`${item.path}-${idx}`} className="p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono text-zinc-200 truncate">
+                                  {item.path}
+                                </span>
+                                {item.truncated && (
+                                  <span className="shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                                    Truncated
+                                  </span>
+                                )}
+                              </div>
+                              <pre className="font-mono text-[11px] leading-5 bg-[#161b22] border border-zinc-800/80 rounded p-2 max-h-48 overflow-auto text-zinc-300 whitespace-pre">
+                                {item.excerpt}
+                              </pre>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  {msg.role === "user" ? (
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity px-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onRetryMessage?.(msg.id, msg.content, activeWorkspaceToken)}
+                        className="rounded p-1 text-[#6b7280] hover:bg-[#1a1e25] hover:text-white disabled:opacity-40"
+                        title="Retry prompt"
+                      >
+                        <RotateCcw size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.content);
+                          setCopiedUserMsgId(msg.id);
+                          window.setTimeout(() => setCopiedUserMsgId(null), 1500);
+                        }}
+                        className="rounded p-1 text-[#6b7280] hover:bg-[#1a1e25] hover:text-white"
+                        title="Copy prompt"
+                      >
+                        {copiedUserMsgId === msg.id ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setEditingCodexMsgId(msg.id);
+                          setInput(msg.content);
+                          composerRef.current?.focus();
+                        }}
+                        className="rounded p-1 text-[#6b7280] hover:bg-[#1a1e25] hover:text-white disabled:opacity-40"
+                        title="Edit prompt"
+                      >
+                        <Pencil size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                    <MessageActions
+                      content={msg.content}
+                      initialRating={msg.rating ?? null}
+                      onRate={(next) => onRateMessage?.(msg.id, next)}
+                      onRegenerate={
+                        isBusy
+                          ? undefined
+                          : () => onRegenerateMessage?.(msg.id, activeWorkspaceToken)
+                      }
+                    />
+                    {msg.role === "assistant" &&
+                      (msg.branch_count ?? 0) > 1 &&
+                      typeof msg.branch_index === "number" && (
+                        <div className="inline-flex items-center gap-1 text-[11px] text-zinc-400 select-none">
+                          <button
+                            type="button"
+                            disabled={
+                              branchBusyMsgId === msg.id || msg.branch_index <= 0
+                            }
+                            onClick={async () => {
+                              if (!onSelectBranch || msg.branch_index == null) return;
+                              setBranchBusyMsgId(msg.id);
+                              try {
+                                await onSelectBranch(msg.id, msg.branch_index - 1);
+                              } finally {
+                                setBranchBusyMsgId(null);
+                              }
+                            }}
+                            className="p-0.5 rounded hover:bg-[#1a1e25] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed"
+                            title="Previous branch"
+                            aria-label="Previous branch"
+                          >
+                            <ChevronLeft size={13} />
+                          </button>
+                          <span className="font-mono text-[11px] tabular-nums">
+                            {msg.branch_index + 1} / {msg.branch_count}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              branchBusyMsgId === msg.id ||
+                              msg.branch_index >= (msg.branch_count ?? 1) - 1
+                            }
+                            onClick={async () => {
+                              if (!onSelectBranch || msg.branch_index == null) return;
+                              setBranchBusyMsgId(msg.id);
+                              try {
+                                await onSelectBranch(msg.id, msg.branch_index + 1);
+                              } finally {
+                                setBranchBusyMsgId(null);
+                              }
+                            }}
+                            className="p-0.5 rounded hover:bg-[#1a1e25] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed"
+                            title="Next branch"
+                            aria-label="Next branch"
+                          >
+                            <ChevronRight size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               ))
             )}
@@ -1022,6 +1215,26 @@ export function CodexWorkspace({
               <div className="rounded-lg border border-red-900/60 bg-red-950/40 px-4 py-2.5 text-xs text-red-300">
                 {chatError}
               </div>
+            )}
+
+            {(activeDiffProposal || diffLoading || diffError) && (
+              <CodexDiffReview
+                proposal={activeDiffProposal}
+                loading={diffLoading}
+                error={diffError}
+                onDismiss={onDismissDiff}
+                onApplied={onDiffApplied}
+                onRolledBack={onDiffRolledBack}
+              />
+            )}
+
+            {activeCommandApproval && (
+              <CodexCommandApproval
+                record={activeCommandApproval}
+                workspaceLabel={activeWorkspaceName}
+                onUpdated={onCommandApprovalUpdated}
+                onDismiss={onDismissCommandApproval}
+              />
             )}
 
             {/* Proposal Summary Card (without Editor panel) */}
@@ -1128,6 +1341,21 @@ export function CodexWorkspace({
               </div>
             )}
             <div className="flex flex-col gap-2 rounded-xl border border-[#262b36] bg-[#14171c] p-2.5 focus-within:border-[#3b4252]">
+              {editingCodexMsgId && (
+                <div className="flex items-center justify-between rounded-md border border-[#262b36] bg-[#1a1e25] px-2.5 py-1 text-[11px] text-[#d1d5db]">
+                  <span>Editing prompt</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingCodexMsgId(null);
+                      setInput("");
+                    }}
+                    className="text-[#9ca3af] hover:text-white"
+                  >
+                    Cancel edit
+                  </button>
+                </div>
+              )}
               {attachments.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 px-1">
                   {attachments.map((att, idx) => {

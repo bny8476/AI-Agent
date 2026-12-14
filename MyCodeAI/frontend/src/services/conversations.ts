@@ -13,6 +13,15 @@ export interface ConversationRecord {
   updated_at: string;
 }
 
+export interface MessageBranchItem {
+  branch_id: string;
+  branch_index: number;
+  content: string;
+  model?: string | null;
+  workspace_excerpts?: { path: string; excerpt: string; truncated: boolean }[] | null;
+  created_at: string;
+}
+
 export interface PersistedMessage {
   message_id: string;
   conversation_id: string;
@@ -24,6 +33,9 @@ export interface PersistedMessage {
   web_search_used?: boolean | null;
   rag_mode?: string | null;
   rating?: "up" | "down" | null;
+  branch_index?: number | null;
+  branch_count?: number | null;
+  branches?: MessageBranchItem[] | null;
   created_at: string;
 }
 
@@ -142,6 +154,51 @@ export async function updateMessageFeedback(
     }
   );
   if (!res.ok) throw new Error(await parseError(res, "Failed to save feedback"));
+  return res.json() as Promise<PersistedMessage>;
+}
+
+export async function regenerateAssistantMessage(
+  conversationId: string,
+  messageId: string,
+  content: string,
+  model?: string,
+  workspaceExcerpts?: { path: string; excerpt: string; truncated: boolean }[] | null
+): Promise<PersistedMessage> {
+  const res = await fetch(
+    `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({
+        content,
+        model: model ?? null,
+        workspace_excerpts: workspaceExcerpts ?? null,
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to regenerate assistant message (${res.status})`);
+  }
+  return res.json() as Promise<PersistedMessage>;
+}
+
+export async function selectMessageBranch(
+  conversationId: string,
+  messageId: string,
+  branchIndex: number
+): Promise<PersistedMessage> {
+  const res = await fetch(
+    `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/branches/${branchIndex}/select`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to select message branch (${res.status})`);
+  }
   return res.json() as Promise<PersistedMessage>;
 }
 

@@ -11,6 +11,11 @@ from backend.app.auth.dependencies import get_current_user
 from backend.app.config.settings import get_settings
 from backend.app.database.models import User
 from backend.app.projects.manager import ProjectNotFoundError
+from backend.app.terminal.approval_manager import (
+    CommandApprovalError,
+    CommandApprovalManager,
+    CommandApprovalRecord,
+)
 from backend.app.terminal.session_manager import (
     TerminalLimitError,
     TerminalNotFoundError,
@@ -240,3 +245,137 @@ def delete_terminal_session(
         manager.close_session(session_id, owner_id=current_user.user_id)
     except TerminalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@lru_cache
+def get_command_approval_manager() -> CommandApprovalManager:
+    return CommandApprovalManager()
+
+
+class CommandApprovalCreateRequest(BaseModel):
+    workspace_token: str
+    command: str
+
+
+class CommandApprovalExecuteRequest(BaseModel):
+    workspace_token: str
+    command: str
+    session_id: Optional[str] = None
+
+
+class CommandApprovalOut(BaseModel):
+    approval_id: str
+    workspace_token: str
+    working_directory: str
+    command: str
+    category: str
+    npm_packages: List[str]
+    status: str
+    session_id: Optional[str] = None
+    exit_code: Optional[int] = None
+    output: str = ""
+    error: Optional[str] = None
+
+
+def _approval_to_out(rec: CommandApprovalRecord) -> CommandApprovalOut:
+    return CommandApprovalOut(
+        approval_id=rec.approval_id,
+        workspace_token=rec.workspace_token,
+        working_directory=rec.working_directory,
+        command=rec.command,
+        category=rec.category,
+        npm_packages=rec.npm_packages,
+        status=rec.status,
+        session_id=rec.session_id,
+        exit_code=rec.exit_code,
+        output=rec.output,
+        error=rec.error,
+    )
+
+
+@router.post("/approvals", response_model=CommandApprovalOut, status_code=status.HTTP_201_CREATED)
+def create_command_approval(
+    payload: CommandApprovalCreateRequest,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+    approval_manager: CommandApprovalManager = Depends(get_command_approval_manager),
+) -> CommandApprovalOut:
+    try:
+        workspace_root = manager.resolve_workspace(current_user.user_id, payload.workspace_token)
+        rec = approval_manager.create_approval(
+            owner_id=current_user.user_id,
+            workspace_token=payload.workspace_token,
+            workspace_root=workspace_root,
+            command=payload.command,
+            working_directory=workspace_root,
+            validate_fn=manager._validate_command,
+        )
+        return _approval_to_out(rec)
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (TerminalSecurityError, CommandApprovalError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/approvals/{approval_id}/approve", response_model=CommandApprovalOut)
+def approve_command(
+    approval_id: str,
+    current_user: User = Depends(get_current_user),
+    approval_manager: CommandApprovalManager = Depends(get_command_approval_manager),
+) -> CommandApprovalOut:
+    try:
+        rec = approval_manager.approve(approval_id, current_user.user_id)
+        return _approval_to_out(rec)
+    except CommandApprovalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/approvals/{approval_id}/reject", response_model=CommandApprovalOut)
+def reject_command(
+    approval_id: str,
+    current_user: User = Depends(get_current_user),
+    approval_manager: CommandApprovalManager = Depends(get_command_approval_manager),
+) -> CommandApprovalOut:
+    try:
+        rec = approval_manager.reject(approval_id, current_user.user_id)
+        return _approval_to_out(rec)
+    except CommandApprovalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/approvals/{approval_id}/execute", response_model=CommandApprovalOut)
+def execute_approved_command(
+    approval_id: str,
+    payload: CommandApprovalExecuteRequest,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+    approval_manager: CommandApprovalManager = Depends(get_command_approval_manager),
+) -> CommandApprovalOut:
+    try:
+        workspace_root = manager.resolve_workspace(current_user.user_id, payload.workspace_token)
+        rec = approval_manager.consume_for_execution(
+            approval_id=approval_id,
+            owner_id=current_user.user_id,
+            workspace_root=workspace_root,
+            command=payload.command,
+            working_directory=workspace_root,
+        )
+        session_id = payload.session_id
+        if not session_id:
+            sess = manager.create_session(
+                owner_id=current_user.user_id,
+                workspace_path=workspace_root,
+            )
+            session_id = sess.session_id
+        sess = manager.run_command(
+            session_id=session_id,
+            owner_id=current_user.user_id,
+            command_str=rec.command,
+        )
+        rec.session_id = sess.session_id
+        rec.exit_code = sess.exit_code
+        return _approval_to_out(rec)
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (TerminalSecurityError, TerminalLimitError, CommandApprovalError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
