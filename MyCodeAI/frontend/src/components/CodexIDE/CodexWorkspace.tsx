@@ -9,6 +9,7 @@ import { CodexDiffReview } from "./CodexDiffReview";
 import { CodexCommandApproval } from "./CodexCommandApproval";
 import {
   CommandApprovalRecord,
+  checkWorkspaceStatus,
   closeTerminalSession,
   createTerminalSession,
   getTerminalOutput,
@@ -262,6 +263,28 @@ export function CodexWorkspace({
     }
   });
   const [wsError, setWsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeWorkspaceToken) return;
+    let cancelled = false;
+    void checkWorkspaceStatus(activeWorkspaceToken).catch(() => {
+      if (cancelled) return;
+      setActiveWorkspaceToken(null);
+      setActiveWorkspaceName(null);
+      setWsError("Previous workspace session expired or was reset. Click Projects (+) to reopen your folder.");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (chatError && chatError.toLowerCase().includes("workspace session not found or expired")) {
+      setActiveWorkspaceToken(null);
+      setActiveWorkspaceName(null);
+      setWsError("Workspace session expired or was reset. Click Projects (+) to reopen your folder.");
+    }
+  }, [chatError]);
   const [wsPicking, setWsPicking] = useState(false);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [pinnedWorkspaceName, setPinnedWorkspaceName] = useState<string | null>(() => {

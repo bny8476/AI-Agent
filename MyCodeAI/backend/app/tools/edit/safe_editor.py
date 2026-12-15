@@ -342,22 +342,22 @@ class HunkDiffManager:
                 raise DiffProposalError("Invalid hunk IDs specified.")
 
             validator = PathValidator(rec.workspace_root)
-            snap_files: Dict[str, Tuple[str, str, str]] = {}
-            applied_paths: List[str] = []
+            planned: List[Tuple[str, Path, bool, str, str, str]] = []
 
+            # Phase A: Validate all targets, check stale hashes, and compute new contents
             for fdiff in rec.files:
                 file_kept = [h for h in fdiff.hunks if h.hunk_id in kept_set]
                 if not file_kept:
                     continue
                 target = validator.validate_file(fdiff.path)
-                current_text = target.read_text(encoding="utf-8") if target.exists() else ""
+                existed_before = target.exists()
+                current_text = target.read_text(encoding="utf-8") if existed_before else ""
                 if _sha256_text(current_text) != fdiff.original_hash:
                     raise DiffProposalError(f"Source file modified since proposal: {fdiff.path}")
 
-                # Apply kept hunks sequentially onto original_lines
                 orig = list(fdiff.original_lines)
                 out_lines: List[str] = []
-                cursor = 0  # 0-based index into orig
+                cursor = 0
                 for hunk in sorted(file_kept, key=lambda h: h.old_start):
                     h_start = max(0, hunk.old_start - 1)
                     out_lines.extend(orig[cursor:h_start])
@@ -377,10 +377,85 @@ class HunkDiffManager:
                     cursor = idx
                 out_lines.extend(orig[cursor:])
                 new_text = "".join(out_lines)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(new_text, encoding="utf-8")
-                snap_files[fdiff.path] = (current_text, fdiff.original_hash, _sha256_text(new_text))
-                applied_paths.append(fdiff.path)
+                planned.append(
+                    (fdiff.path, target, existed_before, current_text, fdiff.original_hash, new_text)
+                )
+
+            # Phase B: Stage all files to temporary files in their target parent directories
+            staged: List[Tuple[str, Path, bool, str, str, str, Path]] = []
+            try:
+                for rel_path, target, existed_before, current_text, orig_hash, new_text in planned:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(
+                        mode="w",
+                        encoding="utf-8",
+                        dir=str(target.parent),
+                        prefix=".mycodeai_stage_",
+                        delete=False,
+                    ) as tf:
+                        tf.write(new_text)
+                        tf.flush()
+                        tmp_path = Path(tf.name)
+                    staged.append(
+                        (rel_path, target, existed_before, current_text, orig_hash, new_text, tmp_path)
+                    )
+            except Exception as exc:
+                for item in staged:
+                    item[6].unlink(missing_ok=True)
+                raise DiffProposalError(f"Failed to stage diff changes: {exc}") from exc
+
+            # Phase C: Commit replacements with automatic compensation on failure
+            committed: List[Tuple[str, Path, bool, str]] = []
+            snap_files: Dict[str, Tuple[str, str, str]] = {}
+            applied_paths: List[str] = []
+            try:
+                for rel_path, target, existed_before, current_text, orig_hash, new_text, tmp_path in staged:
+                    latest_text = target.read_text(encoding="utf-8") if target.exists() else ""
+                    if _sha256_text(latest_text) != orig_hash:
+                        raise DiffProposalError(f"Source file modified concurrently: {rel_path}")
+                    os.replace(tmp_path, target)
+                    committed.append((rel_path, target, existed_before, current_text))
+                    snap_files[rel_path] = (current_text, orig_hash, _sha256_text(new_text))
+                    applied_paths.append(rel_path)
+            except Exception as exc:
+                for item in staged:
+                    item[6].unlink(missing_ok=True)
+                restored: List[str] = []
+                failed_restore: List[str] = []
+                for rel_path, target, existed_before, orig_text in reversed(committed):
+                    r_tmp: Optional[Path] = None
+                    try:
+                        if existed_before:
+                            with tempfile.NamedTemporaryFile(
+                                mode="w",
+                                encoding="utf-8",
+                                dir=str(target.parent),
+                                prefix=".mycodeai_restore_",
+                                delete=False,
+                            ) as rf:
+                                rf.write(orig_text)
+                                rf.flush()
+                                r_tmp = Path(rf.name)
+                            os.replace(r_tmp, target)
+                            r_tmp = None
+                        else:
+                            target.unlink(missing_ok=True)
+                        restored.append(rel_path)
+                    except Exception:
+                        if r_tmp is not None:
+                            try:
+                                r_tmp.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        failed_restore.append(rel_path)
+                if failed_restore:
+                    raise DiffProposalError(
+                        f"Batch apply failed ({exc}); incomplete recovery: "
+                        f"restored={restored}, failed={failed_restore}"
+                    ) from exc
+                raise DiffProposalError(
+                    f"Batch apply failed ({exc}); restored={restored}"
+                ) from exc
 
             rec.applied = True
             snap = RollbackSnapshot(

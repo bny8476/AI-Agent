@@ -56,3 +56,60 @@ def test_polyglot_project_language_report_api(tmp_path: Path) -> None:
         assert lang_ids == {"python", "typescript"}
     finally:
         app.dependency_overrides.clear()
+
+
+def test_html_adapter_detection_and_inline_script_symbols(tmp_path: Path) -> None:
+    from backend.app.codebase.languages import get_language_registry
+    from backend.app.tools.search.search_symbols import search_symbols
+
+    registry = get_language_registry()
+    assert registry.detect_file(Path("todo.html"), "<!DOCTYPE html>").language_id == "html"
+    assert registry.detect_file(Path("index.htm"), "<html>").language_id == "html"
+
+    html_content = (
+        "<!DOCTYPE html>\n"
+        "<html>\n"
+        "<head>\n"
+        "  <style>.btn { color: red; }</style>\n"
+        "  <script src=\"external.js\"></script>\n"
+        "  <script>\n"
+        "    function initApp() {\n"
+        "      return true;\n"
+        "    }\n"
+        "  </script>\n"
+        "</head>\n"
+        "<body>\n"
+        "  <script type=\"application/javascript\">\n"
+        "    function addTodoItem(text) {\n"
+        "      return text;\n"
+        "    }\n"
+        "  </script>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+    (tmp_path / "todo.html").write_text(html_content, encoding="utf-8")
+    (tmp_path / "no_script.html").write_text("<html><body><h1>Hello</h1></body></html>\n", encoding="utf-8")
+    (tmp_path / "css_only.html").write_text("<html><head><style>body{margin:0;}</style></head></html>\n", encoding="utf-8")
+    (tmp_path / "standalone.js").write_text("function standaloneHelper() {}\n", encoding="utf-8")
+
+    # Excluded directory must remain ignored
+    nm = tmp_path / "node_modules"
+    nm.mkdir()
+    (nm / "ignored.html").write_text("<script>function addTodoIgnored() {}</script>\n", encoding="utf-8")
+
+    matches = search_symbols(tmp_path, "todo")
+    assert len(matches) == 1
+    assert matches[0].file == "todo.html"
+    assert matches[0].symbol == "addTodoItem"
+    assert matches[0].line == 14  # exact 1-based line in todo.html
+
+    # Case-insensitive matching and multiple script blocks
+    init_matches = search_symbols(tmp_path, "INITAPP")
+    assert len(init_matches) == 1
+    assert init_matches[0].line == 7
+
+    # Standalone JS still works
+    js_matches = search_symbols(tmp_path, "standaloneHelper")
+    assert len(js_matches) == 1
+    assert js_matches[0].file == "standalone.js"
+    assert js_matches[0].line == 1

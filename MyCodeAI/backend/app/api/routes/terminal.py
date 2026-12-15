@@ -103,6 +103,21 @@ def pick_workspace_folder(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+@router.get("/workspace-status/{workspace_token}")
+def get_workspace_status(
+    workspace_token: str,
+    current_user: User = Depends(get_current_user),
+    manager: TerminalSessionManager = Depends(get_terminal_manager),
+) -> dict:
+    from pathlib import Path
+
+    try:
+        folder = manager.resolve_workspace(current_user.user_id, workspace_token)
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return {"valid": True, "name": Path(folder).name or "Workspace"}
+
+
 @router.post("/open-explorer")
 def open_workspace_in_explorer(
     payload: OpenExplorerRequest,

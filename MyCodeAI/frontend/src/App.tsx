@@ -429,6 +429,13 @@ export default function App() {
             role: r.role,
             content: r.content,
             model: r.model ?? undefined,
+            rating: r.rating ?? null,
+            branch_index: r.branch_index ?? null,
+            branch_count: r.branch_count ?? null,
+            branches: r.branches ?? null,
+            workspace_excerpts:
+              r.branches?.find((b) => b.branch_index === r.branch_index)
+                ?.workspace_excerpts ?? null,
             createdAt: r.created_at,
           }))
         );

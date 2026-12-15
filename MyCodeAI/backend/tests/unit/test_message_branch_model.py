@@ -146,6 +146,31 @@ def test_regenerate_endpoint_creates_branches_and_enforces_security():
             assert client.post("/api/conversations/c-codex/messages/m-ast/branches/99/select").status_code == 404
             assert client.post("/api/conversations/c-codex/messages/m-user/branches/0/select").status_code == 400
             assert client.post("/api/conversations/c-chat/messages/m-chat-ast/branches/0/select").status_code == 400
+
+            # Idempotent re-selection of already-active branch
+            s1_again = client.post("/api/conversations/c-codex/messages/m-ast/branches/1/select")
+            assert s1_again.status_code == 200
+            assert s1_again.json()["branch_index"] == 1
+
+            # Malformed workspace_excerpts_json does not crash GET /messages
+            with Session() as db:
+                b0 = (
+                    db.query(MessageBranch)
+                    .filter(MessageBranch.message_id == "m-ast", MessageBranch.branch_index == 0)
+                    .one()
+                )
+                b0.workspace_excerpts_json = "{not-valid-json"
+                db.commit()
+            safe_list = client.get("/api/conversations/c-codex/messages")
+            assert safe_list.status_code == 200
+            assert safe_list.json()[1]["branches"][0]["workspace_excerpts"] is None
+
+            # Cross-user access denied for retrieval, regeneration, and selection
+            bob = User(user_id="u-bob", email="bob@example.com", username="bob", password_hash="x")
+            app.dependency_overrides[get_current_user] = lambda: bob
+            assert client.get("/api/conversations/c-codex/messages").status_code == 404
+            assert client.post("/api/conversations/c-codex/messages/m-ast/regenerate", json={"content": "hack"}).status_code == 404
+            assert client.post("/api/conversations/c-codex/messages/m-ast/branches/0/select").status_code == 404
         finally:
             app.dependency_overrides.clear()
             engine.dispose()

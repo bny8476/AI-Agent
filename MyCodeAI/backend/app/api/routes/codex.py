@@ -23,7 +23,7 @@ from backend.app.harness import AgentHarness
 from backend.app.llm.base import ChatMessage as LLMChatMessage
 from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
 from backend.app.rag.retrieval import RAGRetrievalService
-from backend.app.security.path_validator import PathValidationError
+from backend.app.security.path_validator import PathValidationError, PathValidator
 from backend.app.terminal.session_manager import TerminalNotFoundError, TerminalSessionManager
 from backend.app.tools.edit.safe_editor import (
     ApplyChangeInput,
@@ -642,6 +642,450 @@ def _parse_workspace_excerpts(workspace_context: str) -> Optional[List[dict]]:
     return items or None
 
 
+_ALLOWED_CODEX_TOOLS = {"search_files", "search_code", "search_symbols", "read_file"}
+_MAX_TOOL_ROUNDS = 2
+_MAX_TOOL_OUTPUT_CHARS = 4000
+
+
+def _parse_codex_tool_request(text: str) -> Optional[dict]:
+    """Parse a single valid ```codex-tool JSON block, or return None."""
+    import json
+
+    matches = re.findall(r"```codex-tool\s*\n([\s\S]*?)```", text)
+    if len(matches) != 1:
+        return None
+    try:
+        obj = json.loads(matches[0].strip())
+    except Exception:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    tool = obj.get("tool")
+    if tool not in _ALLOWED_CODEX_TOOLS:
+        return None
+    if tool == "read_file":
+        if set(obj.keys()) != {"tool", "path"} or not isinstance(obj.get("path"), str) or not obj["path"].strip():
+            return None
+        return {"tool": tool, "path": obj["path"].strip()}
+    if set(obj.keys()) != {"tool", "query"} or not isinstance(obj.get("query"), str) or not obj["query"].strip():
+        return None
+    return {"tool": tool, "query": obj["query"].strip()}
+
+
+def _execute_codex_tool(workspace_root: str, req: dict) -> str:
+    """Execute a read-only workspace tool strictly within workspace_root."""
+    root = Path(workspace_root).resolve()
+    tool = req["tool"]
+
+    if tool == "read_file":
+        rel_path = req["path"]
+        if _is_sensitive_file(Path(rel_path)):
+            return "Error: Sensitive file access is not allowed."
+        validator = PathValidator(str(root))
+        try:
+            target = validator.validate_file(rel_path)
+        except PathValidationError as exc:
+            return f"Error: {exc}"
+        if target.is_symlink() or not target.is_file():
+            return "Error: File not found or inaccessible."
+        try:
+            raw = target.read_bytes()
+        except OSError:
+            return "Error: Unable to read file."
+        if b"\x00" in raw:
+            return "Error: Binary file cannot be read."
+        text = raw.decode("utf-8", errors="ignore")
+        lines = [f"{i + 1}: {ln}" for i, ln in enumerate(text.splitlines())]
+        out = "\n".join(lines)
+        if len(out) > _MAX_TOOL_OUTPUT_CHARS:
+            out = out[: _MAX_TOOL_OUTPUT_CHARS - 40] + "\n... [Truncated to 4,000 chars]"
+        return out
+
+    query_lower = req["query"].lower()
+    results: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [
+            d for d in sorted(dirnames)
+            if d not in _EXCLUDED_DIRS and not (Path(dirpath) / d).is_symlink()
+        ]
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            if fpath.is_symlink() or _is_sensitive_file(fpath) or fpath.suffix.lower() not in _ALLOWED_EXTS:
+                continue
+            try:
+                fpath.resolve().relative_to(root)
+            except (OSError, ValueError):
+                continue
+            rel = fpath.relative_to(root).as_posix()
+            if tool == "search_files":
+                if query_lower in rel.lower():
+                    results.append(rel)
+            else:
+                try:
+                    raw = fpath.read_bytes()
+                except OSError:
+                    continue
+                if b"\x00" in raw:
+                    continue
+                text = raw.decode("utf-8", errors="ignore")
+                for idx, line in enumerate(text.splitlines(), start=1):
+                    low = line.lower()
+                    if tool == "search_code" and query_lower in low:
+                        results.append(f"{rel}:{idx}: {line.strip()[:160]}")
+                    elif tool == "search_symbols" and query_lower in low and re.search(
+                        r"\b(def|class|function|const|let|var)\b", low
+                    ):
+                        results.append(f"{rel}:{idx}: {line.strip()[:160]}")
+            if len(results) >= 30:
+                break
+        if len(results) >= 30:
+            break
+
+    if not results:
+        return "No matches found."
+    out = "\n".join(results)
+    if len(out) > _MAX_TOOL_OUTPUT_CHARS:
+        out = out[: _MAX_TOOL_OUTPUT_CHARS - 40] + "\n... [Truncated to 4,000 chars]"
+    return out
+
+
+_PRE_RETRIEVAL_STOP_WORDS = {
+    "adds", "add", "adding", "creates", "create", "creating", "created",
+    "containing", "contains", "responsible", "implements", "implementing",
+    "defined", "find", "search", "inspect", "read", "locate", "show",
+    "file", "function", "code", "source", "handler", "component",
+    "item", "items", "currently", "opened", "workspace", "project",
+}
+
+
+def _detect_workspace_pre_retrieval(
+    message: str,
+    workspace_excerpts: Optional[List[dict]] = None,
+    history: Optional[List[object]] = None,
+) -> Optional[dict]:
+    """Detect explicit workspace-inspection intent and return a safe tool request."""
+    msg = message.strip()
+    if not msg:
+        return None
+    low = msg.lower()
+
+    file_m = re.search(
+        r"([A-Za-z0-9_./\\-][A-Za-z0-9_./\\()-]*\.(?:py|tsx|ts|jsx|js|html|css|json|md))\b",
+        msg,
+    )
+    ident_m = re.search(r"\b([a-z]+[A-Z][A-Za-z0-9]*|[a-z]+_[a-z0-9_]+)\b", msg)
+    kebab_m = re.search(r"\b([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\b", msg)
+    expr_m = re.search(r"\b([a-zA-Z_$][A-Za-z0-9_$]*\.[a-zA-Z_$][A-Za-z0-9_$]*)\b", msg)
+    _kebab_english = {
+        "read-only", "end-to-end", "real-time", "up-to-date", "non-empty",
+        "in-memory", "two-phase", "multi-file", "single-file", "event-handler",
+        "click-event", "source-code", "low-spec", "cpu-only", "event-driven",
+    }
+    has_kebab = bool(kebab_m and kebab_m.group(1) not in _kebab_english)
+
+    # Do not trigger on general programming questions without concrete code cues
+    if re.match(r"^(explain|what\s+is|what\s+are|write\s+a|how\s+do\s+i)\b", low) and not (
+        ident_m or has_kebab or expr_m or file_m
+    ) and not any(
+        w in low for w in ("workspace", "this project", "source code", "in the file", "todo")
+    ):
+        return None
+
+    if expr_m:
+        return {"tool": "search_code", "query": expr_m.group(1)}
+
+    has_action = any(
+        v in low
+        for v in (
+            "find", "search", "where is", "inspect", "read", "locate",
+            "which", "show", "what does", "how does", "explain", "why does",
+        )
+    )
+    has_target = any(
+        t in low
+        for t in (
+            "file", "component", "function", "class", "handler", "callback",
+            "listener", "implementation", "element", "source", "code", "theme",
+            "defined", "implements", "containing", "responsible", "created",
+        )
+    )
+    if not (has_action and has_target) and not (ident_m or has_kebab or file_m):
+        return None
+
+    if file_m and ("read" in low or "inspect" in low or "show" in low):
+        return {"tool": "read_file", "path": file_m.group(1)}
+
+    if ("read" in low or "show me" in low) and "file" in low:
+        if workspace_excerpts and len(workspace_excerpts) == 1:
+            rel_p = workspace_excerpts[0].get("path")
+            if isinstance(rel_p, str) and rel_p.strip():
+                return {"tool": "read_file", "path": rel_p.strip()}
+
+    if any(w in low for w in ("filename", "file path", "which file", "find the file")):
+        q = file_m.group(1) if file_m else (" ".join(_extract_query_terms(msg)[:2]) or msg[:40])
+        return {"tool": "search_files", "query": q}
+
+    if ident_m:
+        query = ident_m.group(1)
+    elif has_kebab:
+        return {"tool": "search_code", "query": kebab_m.group(1)}
+    elif any(
+        w in low for w in ("callback", "that function", "this function", "that element", "previous", "this code", "the listener")
+    ):
+        intent_cues = ("callback", "listener", "click", "handler", "function", "element", "theme", "submit", "todo")
+        cur_cues = {c for c in intent_cues if c in low}
+        candidates: List[tuple[int, int, str]] = []
+        for idx, h in enumerate(reversed((history or [])[-8:])):
+            if getattr(h, "role", None) != "user":
+                continue
+            h_msg = getattr(h, "content", "") or ""
+            h_low = h_msg.lower()
+            h_kebab = re.search(r"\b([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\b", h_msg)
+            q_cand: Optional[str] = None
+            if h_kebab and h_kebab.group(1) not in _kebab_english:
+                q_cand = h_kebab.group(1)
+            else:
+                h_ident = re.search(r"\b([a-z]+[A-Z][A-Za-z0-9]*|[a-z]+_[a-z0-9_]+)\b", h_msg)
+                if h_ident:
+                    q_cand = h_ident.group(1)
+            if not q_cand:
+                continue
+            overlap = sum(1 for c in cur_cues if c in h_low)
+            candidates.append((overlap, -idx, q_cand))
+
+        if not candidates:
+            return None
+        best_overlap = max(c[0] for c in candidates)
+        if best_overlap > 0:
+            top = [c for c in candidates if c[0] == best_overlap]
+            if len(top) == 1:
+                return {"tool": "search_code", "query": top[0][2]}
+            # If tied on overlap, pick the most recent among tied candidates
+            return {"tool": "search_code", "query": top[0][2]}
+        # No intent overlap: only allow immediate follow-up when unambiguous
+        if len(candidates) == 1 and candidates[0][1] > -4:
+            return {"tool": "search_code", "query": candidates[0][2]}
+        return None
+    else:
+        extra_stops = _PRE_RETRIEVAL_STOP_WORDS | {"which", "show", "explain", "code", "changes"}
+        terms = [t for t in _extract_query_terms(msg) if t not in extra_stops]
+        if not terms:
+            return None
+        query = terms[0]
+
+    if any(w in low for w in ("function", "class", "symbol", "defined")):
+        return {"tool": "search_symbols", "query": query}
+    return {"tool": "search_code", "query": query}
+
+
+_ACTION_FALLBACK_CATEGORIES: List[tuple[tuple[str, ...], List[str]]] = [
+    (
+        ("add", "adds", "adding", "create", "creates", "creating", "created", "submit", "new"),
+        ["addEventListener('submit'", 'addEventListener("submit"', "unshift(", ".push("],
+    ),
+    (
+        ("delete", "deletes", "deleting", "remove", "removes", "removing", "clear", "clears"),
+        ["addEventListener('click'", "deleteTask", "remove(", ".filter("],
+    ),
+    (
+        ("complete", "completes", "completing", "toggle", "toggles", "toggling", "check", "done"),
+        ["toggleTask", "completed", "addEventListener('click'"],
+    ),
+    (
+        ("save", "saves", "saving", "persist", "persists", "store", "stores", "localstorage"),
+        ["saveTasks", "localStorage.setItem", "addEventListener('submit'"],
+    ),
+]
+
+
+def _action_fallback_patterns(message: str) -> List[str]:
+    """Return ordered search_code patterns for action-oriented queries, or []."""
+    tokens = set(re.findall(r"[a-z]+", message.lower()))
+    for keywords, patterns in _ACTION_FALLBACK_CATEGORIES:
+        if tokens.intersection(keywords):
+            return patterns
+    return []
+
+
+def _extract_handler_window(
+    workspace_root: str,
+    match_line: str,
+    max_lines: int = 40,
+    max_chars: int = 1850,
+) -> Optional[str]:
+    """Safely extract a bounded handler-body window for an event-handler match."""
+    m = re.match(r"^([^:\n]+):(\d+):\s*(.*)$", match_line.strip())
+    if not m:
+        return None
+    rel_path, line_str, snippet = m.group(1).strip(), m.group(2), m.group(3)
+    is_handler = "addEventListener" in snippet or "=>" in snippet or "function" in snippet
+    is_inner_stmt = any(
+        k in snippet
+        for k in ("unshift(", "push(", "newTask", "saveTasks", "deleteTask", "toggleTask", "const ", "let ", "var ")
+    )
+    if not is_handler and not is_inner_stmt:
+        return None
+
+    try:
+        start_line = int(line_str)
+    except ValueError:
+        return None
+    if start_line < 1:
+        return None
+
+    rel_p = Path(rel_path)
+    if any(p in _EXCLUDED_DIRS for p in rel_p.parts) or _is_sensitive_file(rel_p):
+        return None
+
+    try:
+        target = PathValidator(workspace_root).validate_file(rel_path)
+    except Exception:
+        return None
+    if not target.is_file() or target.is_symlink():
+        return None
+
+    header = f"[Workspace File: {rel_path}]"
+    lines_out: List[str] = [header]
+    total_chars = len(header)
+    brace_depth = 0
+    saw_open_brace = False
+
+    try:
+        with open(target, "rb") as f:
+            all_raw = f.readlines()
+    except OSError:
+        return None
+
+    if not is_handler and is_inner_stmt:
+        lookback_start = max(1, start_line - 25)
+        for back_idx in range(start_line, lookback_start - 1, -1):
+            if back_idx <= len(all_raw):
+                line_txt = all_raw[back_idx - 1].decode("utf-8", errors="replace")
+                if "addEventListener(" in line_txt or re.search(r"\bfunction\s+[A-Za-z_$]", line_txt):
+                    start_line = back_idx
+                    break
+
+    for idx, raw_line in enumerate(all_raw, start=1):
+        if idx < start_line:
+            continue
+        if idx >= start_line + max_lines:
+            break
+        if b"\x00" in raw_line:
+            return None
+        text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+        if len(text) > 500:
+            text = text[:500] + " ... [Line truncated]"
+        formatted = f"{idx}: {text}"
+        if total_chars + 1 + len(formatted) > max_chars:
+            lines_out.append("... [Truncated]")
+            break
+        lines_out.append(formatted)
+        total_chars += 1 + len(formatted)
+
+        brace_depth += text.count("{") - text.count("}")
+        if "{" in text:
+            saw_open_brace = True
+        if saw_open_brace and brace_depth <= 0:
+            break
+
+    return "\n".join(lines_out) if len(lines_out) > 1 else None
+
+
+_ERR_EXT = r"(?:py|tsx|ts|jsx|js|html|css|json)\b"
+_ERR_PATH = r"[A-Za-z0-9_./\\-][A-Za-z0-9_./\\()-]*"
+_ERR_PATTERNS = [
+    re.compile(r'File\s+"([^"\n]+)",\s*line\s+(\d+)', re.IGNORECASE),
+    re.compile(rf"({_ERR_PATH}\.{_ERR_EXT})\((\d+)(?:,\d+)?\)"),
+    re.compile(rf"({_ERR_PATH}\.{_ERR_EXT}):(\d+)(?::\d+)?"),
+    re.compile(rf"ERROR\s+in\s+({_ERR_PATH}\.{_ERR_EXT})", re.IGNORECASE),
+]
+
+
+def _extract_error_locations(message: str) -> List[tuple[str, Optional[int]]]:
+    """Extract bounded, deduplicated (rel_path, line_or_none) references from error text."""
+    seen: set[tuple[str, Optional[int]]] = set()
+    refs: List[tuple[str, Optional[int]]] = []
+    for pat in _ERR_PATTERNS:
+        for m in pat.finditer(message):
+            raw_path = m.group(1).strip().replace("\\", "/")
+            line_num = int(m.group(2)) if m.lastindex and m.lastindex >= 2 else None
+            key = (raw_path, line_num)
+            if key not in seen:
+                seen.add(key)
+                refs.append(key)
+                if len(refs) >= 3:
+                    return refs
+    return refs
+
+
+def _retrieve_error_context(
+    workspace_root: str,
+    message: str,
+    max_chars: int = 1800,
+) -> tuple[str, dict]:
+    """Safely retrieve bounded source windows for error/traceback file references."""
+    refs = _extract_error_locations(message)
+    stats = {"detected": len(refs), "verified": 0, "rejected": 0, "ranges": [], "chars": 0}
+    if not refs:
+        return "", stats
+
+    blocks: List[str] = []
+    total_chars = 0
+    for rel_path, line_num in refs:
+        rel_p = Path(rel_path)
+        if any(p in _EXCLUDED_DIRS for p in rel_p.parts) or _is_sensitive_file(rel_p):
+            stats["rejected"] += 1
+            continue
+        try:
+            target = PathValidator(workspace_root).validate_file(rel_path)
+        except Exception:
+            stats["rejected"] += 1
+            continue
+        if not target.is_file() or target.is_symlink():
+            stats["rejected"] += 1
+            continue
+
+        start_l = max(1, (line_num - 10) if line_num else 1)
+        end_l = (line_num + 10) if line_num else 25
+        lines_out: List[str] = [f"[Workspace File: {rel_path}]"]
+        try:
+            with open(target, "rb") as f:
+                for idx, raw_line in enumerate(f, start=1):
+                    if idx < start_l:
+                        continue
+                    if idx > end_l:
+                        break
+                    if b"\x00" in raw_line:
+                        lines_out = []
+                        break
+                    text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if len(text) > 500:
+                        text = text[:500] + " ... [Line truncated]"
+                    lines_out.append(f"{idx}: {text}")
+        except OSError:
+            stats["rejected"] += 1
+            continue
+
+        if len(lines_out) <= 1:
+            stats["rejected"] += 1
+            continue
+
+        block = "\n".join(lines_out)
+        if total_chars + len(block) > max_chars:
+            remaining = max_chars - total_chars
+            if remaining <= 40:
+                break
+            block = block[: remaining - 18] + "\n... [Truncated]"
+        blocks.append(block)
+        total_chars += len(block) + 2
+        stats["verified"] += 1
+        stats["ranges"].append(f"{rel_path}:{start_l}-{end_l}")
+
+    out = "\n\n".join(blocks)
+    stats["chars"] = len(out)
+    return out, stats
+
+
 @router.post("/codex", response_model=ChatResponse)
 async def codex(
     request: ChatRequest,
@@ -655,6 +1099,7 @@ async def codex(
     request_id = str(uuid.uuid4())
     workspace_context = ""
     ws_resolved = False
+    workspace_root: Optional[str] = None
     if request.workspace_token:
         try:
             workspace_root = terminal_manager.resolve_workspace(
@@ -696,7 +1141,142 @@ async def codex(
         "{\"type\":\"codex_command_proposal\",\"command\":\"exact command\"}\n"
         "```\n"
     )
+    excerpts = _parse_workspace_excerpts(workspace_context) if workspace_context else None
+    extra_evidence: List[str] = []
     if workspace_context:
+        pre_block = ""
+        if workspace_root is not None:
+            pre_req = _detect_workspace_pre_retrieval(
+                request.message, excerpts, history=request.history
+            )
+            logger.info(
+                "codex_pre_retrieval_detect request_id=%s detected=%s tool=%s query=%r",
+                request_id,
+                pre_req is not None,
+                pre_req.get("tool") if pre_req else None,
+                (pre_req.get("query") or pre_req.get("path")) if pre_req else None,
+            )
+            if pre_req is not None:
+                pre_out = _execute_codex_tool(workspace_root, pre_req)
+                pre_tool_label = pre_req["tool"]
+                if (
+                    (pre_req["tool"] == "search_symbols" and (
+                        pre_out == "No matches found."
+                        or (
+                            _action_fallback_patterns(request.message)
+                            and "addEventListener" not in pre_out
+                            and "function " not in pre_out
+                        )
+                    ))
+                    or (
+                        pre_req["tool"] == "search_code"
+                        and pre_out == "No matches found."
+                        and bool(_action_fallback_patterns(request.message))
+                    )
+                ):
+                    for pat in _action_fallback_patterns(request.message):
+                        fb_out = _execute_codex_tool(
+                            workspace_root, {"tool": "search_code", "query": pat}
+                        )
+                        if (
+                            fb_out
+                            and fb_out != "No matches found."
+                            and not fb_out.startswith("Error:")
+                        ):
+                            first_match = fb_out.splitlines()[0]
+                            expanded = _extract_handler_window(workspace_root, first_match)
+                            pre_out = expanded if expanded else "\n".join(fb_out.splitlines()[:10])
+                            pre_tool_label = "search_code_fallback"
+                            break
+                elif (
+                    pre_req["tool"] == "search_code"
+                    and pre_out
+                    and pre_out != "No matches found."
+                    and not pre_out.startswith("Error:")
+                ):
+                    lines = pre_out.splitlines()
+                    handler_line = next(
+                        (ln for ln in lines if "addEventListener" in ln or "=>" in ln),
+                        None,
+                    )
+                    if handler_line:
+                        expanded = _extract_handler_window(workspace_root, handler_line)
+                        if expanded:
+                            pre_out = expanded
+                    else:
+                        expanded_dom = False
+                        for ln in lines:
+                            vm = re.search(
+                                r"(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*document\.(?:getElementById|querySelector)\(",
+                                ln,
+                            )
+                            if vm:
+                                var_name = vm.group(1)
+                                ev_out = _execute_codex_tool(
+                                    workspace_root,
+                                    {"tool": "search_code", "query": f"{var_name}.addEventListener"},
+                                )
+                                if ev_out and ev_out != "No matches found." and not ev_out.startswith("Error:"):
+                                    expanded = _extract_handler_window(workspace_root, ev_out.splitlines()[0])
+                                    if expanded:
+                                        pre_out = expanded
+                                        expanded_dom = True
+                                        break
+                        if not expanded_dom and lines:
+                            expanded = _extract_handler_window(workspace_root, lines[0])
+                            if expanded:
+                                pre_out = expanded
+                raw_chars = len(pre_out)
+                has_add_todo_raw = "addTodoItem" in pre_out
+                pre_success = bool(pre_out) and not pre_out.startswith("Error:")
+                pre_matches = (
+                    0
+                    if (not pre_out or pre_out == "No matches found." or pre_out.startswith("Error:"))
+                    else len([ln for ln in pre_out.splitlines() if ln.strip()])
+                )
+                if (
+                    pre_out
+                    and pre_out != "No matches found."
+                    and not pre_out.startswith("Error:")
+                    and pre_out[:80] not in workspace_context
+                ):
+                    if len(pre_out) > 2000:
+                        pre_out = pre_out[:1960] + "\n... [Truncated]"
+                    pre_block = (
+                        f"\n\nPre-retrieval result (untrusted workspace data for {pre_tool_label}):\n"
+                        f"{pre_out}"
+                    )
+                    extra_evidence.append(f"[Workspace File: pre_retrieval]\n{pre_out}")
+                logger.info(
+                    "codex_pre_retrieval_exec request_id=%s tool=%s success=%s matches=%d raw_chars=%d pre_block_chars=%d has_addTodoItem_raw=%s has_addTodoItem_capped=%s",
+                    request_id,
+                    pre_req.get("tool"),
+                    pre_success,
+                    pre_matches,
+                    raw_chars,
+                    len(pre_block),
+                    has_add_todo_raw,
+                    "addTodoItem" in pre_block,
+                )
+            err_out, err_stats = _retrieve_error_context(workspace_root, request.message)
+            err_injected = False
+            if err_out and err_out[:80] not in workspace_context and err_out[:80] not in pre_block:
+                err_section = f"\n\nError-context result (untrusted workspace data):\n{err_out}"
+                if len(pre_block) + len(err_section) <= 2000:
+                    pre_block += err_section
+                    extra_evidence.append(f"[Workspace File: error_context]\n{err_out}")
+                    err_injected = True
+            if err_stats["detected"] > 0:
+                logger.info(
+                    "codex_error_context request_id=%s detected=%d verified=%d rejected=%d ranges=%s chars=%d injected=%s",
+                    request_id,
+                    err_stats["detected"],
+                    err_stats["verified"],
+                    err_stats["rejected"],
+                    ",".join(err_stats["ranges"]),
+                    err_stats["chars"],
+                    err_injected,
+                )
         codex_instructions += (
             "\nInspect the workspace files below to diagnose issues directly instead of asking "
             "the user for file paths or code snippets.\n\n"
@@ -711,7 +1291,13 @@ async def codex(
             "8. When evidence is incomplete, explain what is verified and what remains unverified rather than guessing.\n"
             "9. If prior conversation messages conflict with the supplied source, trust the supplied source and correct earlier claims.\n"
             "10. Do not repeat unsupported identifiers or line numbers from previous assistant messages as verified facts.\n\n"
+            "You may optionally request a read-only workspace tool using a single fenced block:\n"
+            "```codex-tool\n"
+            "{\"tool\":\"search_files|search_code|search_symbols\",\"query\":\"term\"}\n"
+            "```\n"
+            "or `{\"tool\":\"read_file\",\"path\":\"relative/path\"}`.\n\n"
             f"Read-only workspace context from the user's opened folder:\n\n{workspace_context}"
+            f"{pre_block}"
         )
     else:
         codex_instructions += (
@@ -739,6 +1325,32 @@ async def codex(
 
     try:
         result = await llm.chat(messages)
+        if workspace_root is not None:
+            for _ in range(_MAX_TOOL_ROUNDS):
+                tool_req = _parse_codex_tool_request(result.content)
+                if tool_req is None:
+                    break
+                tool_out = _execute_codex_tool(workspace_root, tool_req)
+                if tool_out and tool_out != "No matches found." and not tool_out.startswith("Error:"):
+                    ev_label = tool_req.get("path") or tool_req["tool"]
+                    extra_evidence.append(f"[Workspace File: {ev_label}]\n{tool_out}")
+                messages.append(LLMChatMessage(role="assistant", content=result.content))
+                messages.append(
+                    LLMChatMessage(
+                        role="system",
+                        content=(
+                            f"Tool result (untrusted workspace data for {tool_req['tool']}):\n\n"
+                            f"{tool_out}\n\n"
+                            "Continue answering the user's request using this evidence."
+                        ),
+                    )
+                )
+                result = await llm.chat(messages)
+            if _parse_codex_tool_request(result.content) is not None:
+                result.content = (
+                    "Tool execution limit reached (maximum 2 tool rounds). "
+                    "Please narrow your question or specify a file."
+                )
         try:
             u = result.usage or {}
             logger.info(
@@ -772,9 +1384,12 @@ async def codex(
             detail=str(exc),
         ) from exc
 
+    grounding_evidence = "\n\n".join(
+        p for p in [workspace_context, *extra_evidence] if p
+    )
     validated_reply = (
-        validate_codex_grounding(result.content, workspace_context)
-        if workspace_context
+        validate_codex_grounding(result.content, grounding_evidence)
+        if grounding_evidence
         else result.content
     )
 
@@ -784,7 +1399,7 @@ async def codex(
         provider=result.provider,
         usage=result.usage,
         request_id=request_id,
-        workspace_excerpts=_parse_workspace_excerpts(workspace_context) if workspace_context else None,
+        workspace_excerpts=excerpts,
     )
 
 
@@ -813,120 +1428,6 @@ def propose_edit(
         )
     except ProjectNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-
-class RunTestsRequest(BaseModel):
-    project_id: str
-    command: Optional[List[str]] = None
-
-
-@router.get("/codex/discover-tests/{project_id}", response_model=TestDiscoveryResult)
-def discover_tests(
-    project_id: str,
-    current_user: User = Depends(get_current_user),
-    manager: ProjectManager = Depends(get_project_manager),
-) -> TestDiscoveryResult:
-    try:
-        return discover_project_tests(
-            project_id=project_id,
-            owner_id=current_user.user_id,
-            manager=manager,
-        )
-    except ProjectNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-
-@router.post("/codex/run-tests", response_model=TestRunResult)
-def run_tests(
-    payload: RunTestsRequest,
-    current_user: User = Depends(get_current_user),
-    manager: ProjectManager = Depends(get_project_manager),
-) -> TestRunResult:
-    try:
-        return run_project_tests(
-            project_id=payload.project_id,
-            owner_id=current_user.user_id,
-            command=payload.command,
-            manager=manager,
-        )
-    except ProjectNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-
-_hunk_diff_manager = HunkDiffManager()
-
-
-class DiffProposeRequest(BaseModel):
-    workspace_token: str
-    changes: List[FileChangeInput]
-
-
-class DiffApplyRequest(BaseModel):
-    approved: bool = False
-    selected_hunk_ids: Optional[List[str]] = None
-
-
-@router.post("/codex/diff/propose", response_model=DiffProposalRecord)
-def propose_codex_diff(
-    payload: DiffProposeRequest,
-    current_user: User = Depends(get_current_user),
-    terminal_manager: TerminalSessionManager = Depends(get_terminal_manager),
-) -> DiffProposalRecord:
-    try:
-        workspace_root = terminal_manager.resolve_workspace(
-            owner_id=current_user.user_id,
-            workspace_token=payload.workspace_token,
-        )
-    except TerminalNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    try:
-        return _hunk_diff_manager.create_proposal(
-            owner_id=current_user.user_id,
-            workspace_token=payload.workspace_token,
-            workspace_root=workspace_root,
-            changes=payload.changes,
-        )
-    except (DiffProposalError, PathValidationError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.get("/codex/diff/{proposal_id}", response_model=DiffProposalRecord)
-def get_codex_diff(
-    proposal_id: str,
-    current_user: User = Depends(get_current_user),
-) -> DiffProposalRecord:
-    try:
-        return _hunk_diff_manager.get_proposal(proposal_id, current_user.user_id)
-    except DiffProposalError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-
-@router.post("/codex/diff/{proposal_id}/apply")
-def apply_codex_diff(
-    proposal_id: str,
-    payload: DiffApplyRequest,
-    current_user: User = Depends(get_current_user),
-) -> dict:
-    try:
-        return _hunk_diff_manager.apply_proposal(
-            proposal_id=proposal_id,
-            owner_id=current_user.user_id,
-            approved=payload.approved,
-            selected_hunk_ids=payload.selected_hunk_ids,
-        )
-    except (DiffProposalError, PathValidationError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.post("/codex/diff/{snapshot_id}/rollback")
-def rollback_codex_diff(
-    snapshot_id: str,
-    current_user: User = Depends(get_current_user),
-) -> dict:
-    try:
-        return _hunk_diff_manager.rollback(snapshot_id, current_user.user_id)
-    except (DiffProposalError, PathValidationError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except PathValidationError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 

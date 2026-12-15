@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from backend.app.codebase.languages.html.adapter import HtmlAdapter
 from backend.app.codebase.languages.javascript.adapter import JavaScriptAdapter
 from backend.app.codebase.languages.python.adapter import PythonAdapter
 from backend.app.codebase.languages.registry import LanguageRegistry
@@ -13,4 +14,5 @@ def get_language_registry() -> LanguageRegistry:
     registry.register(PythonAdapter())
     registry.register(TypeScriptAdapter())
     registry.register(JavaScriptAdapter())
+    registry.register(HtmlAdapter())
     return registry

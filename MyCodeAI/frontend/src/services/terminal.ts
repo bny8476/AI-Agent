@@ -58,6 +58,20 @@ export async function openWorkspaceInExplorer(workspaceToken: string): Promise<v
   if (!res.ok) throw new Error(await parseError(res, "Failed to open in Explorer"));
 }
 
+export async function checkWorkspaceStatus(
+  workspaceToken: string
+): Promise<{ valid: boolean; name?: string }> {
+  const res = await fetch(
+    `${API_BASE}/terminal/workspace-status/${encodeURIComponent(workspaceToken)}`,
+    {
+      credentials: "include",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) throw new Error(await parseError(res, "Workspace session not found or expired"));
+  return res.json() as Promise<{ valid: boolean; name?: string }>;
+}
+
 export async function createTerminalSession(
   projectId?: string | null,
   workspaceToken?: string | null
