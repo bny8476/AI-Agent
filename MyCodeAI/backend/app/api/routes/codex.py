@@ -236,6 +236,43 @@ def _extract_relevant_excerpt_streaming(
     return "\n".join(out_parts), True, scan_truncated, False
 
 
+def _expand_query_term_variants(term: str) -> List[str]:
+    """Return original term plus safe, dependency-free normalized variants."""
+    t = term.strip().lower()
+    if not t:
+        return []
+    variants = [t]
+    if len(t) >= 5:
+        if t.endswith("ing"):
+            stem = t[:-3]
+            if len(stem) >= 3:
+                variants.append(stem)
+                if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] not in "aeiouy":
+                    variants.append(stem[:-1])
+                if stem[-1] not in "aeiouy":
+                    variants.append(stem + "e")
+        elif t.endswith("ed"):
+            stem = t[:-2]
+            if len(stem) >= 3:
+                variants.append(stem)
+                variants.append(t[:-1])
+        elif t.endswith("s") and not t.endswith("ss"):
+            variants.append(t[:-1])
+    return list(dict.fromkeys(variants))
+
+
+def _line_matches_variant(line: str, variant: str) -> bool:
+    """Match variant against camelCase/PascalCase/snake_case identifier components and text tokens."""
+    norm_line = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", line)
+    norm_line = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", norm_line).replace("_", " ").replace("-", " ").lower()
+    tokens = set(re.findall(r"[a-z0-9]+", norm_line))
+    if variant in tokens:
+        return True
+    if len(variant) >= 4 and f"{variant}s" in tokens:
+        return True
+    return False
+
+
 def _extract_relevant_excerpt(
     text: str,
     terms: List[str],
@@ -247,9 +284,10 @@ def _extract_relevant_excerpt(
     if not lines:
         return "", False
 
+    term_groups = [(t, _expand_query_term_variants(t)) for t in terms if t]
     matched_indices = [
         idx for idx, line in enumerate(lines)
-        if terms and any(t in line.lower() for t in terms)
+        if term_groups and any(_line_matches_variant(line, v) for _, variants in term_groups for v in variants)
     ]
     if not matched_indices:
         # Bounded fallback excerpt
@@ -272,6 +310,16 @@ def _extract_relevant_excerpt(
             windows[-1][1] = max(windows[-1][1], end)
         else:
             windows.append([start, end])
+
+    _generic_terms = {"task", "tasks", "item", "items", "data", "code", "file", "list", "app"}
+
+    def _window_sort_key(win: List[int]) -> tuple[int, int, int, int]:
+        w_text = "\n".join(lines[win[0]:win[1]])
+        matched = [orig for orig, variants in term_groups if any(_line_matches_variant(w_text, v) for v in variants)]
+        specific_hits = sum(1 for t in matched if t not in _generic_terms)
+        return (-specific_hits, -len(matched), -sum(len(t) for t in matched), win[0])
+
+    windows.sort(key=_window_sort_key)
 
     out_parts: List[str] = []
     chars = 0
@@ -513,7 +561,12 @@ def validate_codex_grounding(reply: str, workspace_context: str) -> str:
     unsupported: List[str] = []
     ambiguous = False
 
+    _svg_css_allowlist = {"currentColor", "round", "butt", "square", "none", "evenodd", "nonzero"}
+
     def _add_unsupported(item: str) -> None:
+        cleaned = item.strip("`'\"")
+        if cleaned in _svg_css_allowlist:
+            return
         if item not in unsupported:
             unsupported.append(item)
 
@@ -695,6 +748,15 @@ def _execute_codex_tool(workspace_root: str, req: dict) -> str:
         if b"\x00" in raw:
             return "Error: Binary file cannot be read."
         text = raw.decode("utf-8", errors="ignore")
+        query_terms = req.get("terms")
+        if isinstance(query_terms, list) and query_terms:
+            excerpt, used_relevant = _extract_relevant_excerpt(
+                text,
+                [str(t) for t in query_terms if isinstance(t, str) and t.strip()],
+                max_excerpt_chars=_MAX_TOOL_OUTPUT_CHARS,
+            )
+            if used_relevant and excerpt:
+                return excerpt
         lines = [f"{i + 1}: {ln}" for i, ln in enumerate(text.splitlines())]
         out = "\n".join(lines)
         if len(out) > _MAX_TOOL_OUTPUT_CHARS:
@@ -753,6 +815,7 @@ _PRE_RETRIEVAL_STOP_WORDS = {
     "adds", "add", "adding", "creates", "create", "creating", "created",
     "containing", "contains", "responsible", "implements", "implementing",
     "defined", "find", "search", "inspect", "read", "locate", "show",
+    "improve", "fix", "update", "modify",
     "file", "function", "code", "source", "handler", "component",
     "item", "items", "currently", "opened", "workspace", "project",
 }
@@ -791,7 +854,7 @@ def _detect_workspace_pre_retrieval(
     ):
         return None
 
-    if expr_m:
+    if expr_m and not file_m:
         return {"tool": "search_code", "query": expr_m.group(1)}
 
     has_action = any(
@@ -799,6 +862,7 @@ def _detect_workspace_pre_retrieval(
         for v in (
             "find", "search", "where is", "inspect", "read", "locate",
             "which", "show", "what does", "how does", "explain", "why does",
+            "improve", "fix", "update", "modify",
         )
     )
     has_target = any(
@@ -807,12 +871,17 @@ def _detect_workspace_pre_retrieval(
             "file", "component", "function", "class", "handler", "callback",
             "listener", "implementation", "element", "source", "code", "theme",
             "defined", "implements", "containing", "responsible", "created",
+            "logic", "handling",
         )
     )
     if not (has_action and has_target) and not (ident_m or has_kebab or file_m):
         return None
 
-    if file_m and ("read" in low or "inspect" in low or "show" in low):
+    if any(w in low for w in ("filename", "file path", "which file", "find the file")):
+        q = file_m.group(1) if file_m else (" ".join(_extract_query_terms(msg)[:2]) or msg[:40])
+        return {"tool": "search_files", "query": q}
+
+    if file_m:
         return {"tool": "read_file", "path": file_m.group(1)}
 
     if ("read" in low or "show me" in low) and "file" in low:
@@ -820,10 +889,6 @@ def _detect_workspace_pre_retrieval(
             rel_p = workspace_excerpts[0].get("path")
             if isinstance(rel_p, str) and rel_p.strip():
                 return {"tool": "read_file", "path": rel_p.strip()}
-
-    if any(w in low for w in ("filename", "file path", "which file", "find the file")):
-        q = file_m.group(1) if file_m else (" ".join(_extract_query_terms(msg)[:2]) or msg[:40])
-        return {"tool": "search_files", "query": q}
 
     if ident_m:
         query = ident_m.group(1)
@@ -853,19 +918,24 @@ def _detect_workspace_pre_retrieval(
             overlap = sum(1 for c in cur_cues if c in h_low)
             candidates.append((overlap, -idx, q_cand))
 
-        if not candidates:
-            return None
-        best_overlap = max(c[0] for c in candidates)
-        if best_overlap > 0:
-            top = [c for c in candidates if c[0] == best_overlap]
-            if len(top) == 1:
+        if candidates:
+            best_overlap = max(c[0] for c in candidates)
+            if best_overlap > 0:
+                top = [c for c in candidates if c[0] == best_overlap]
                 return {"tool": "search_code", "query": top[0][2]}
-            # If tied on overlap, pick the most recent among tied candidates
-            return {"tool": "search_code", "query": top[0][2]}
-        # No intent overlap: only allow immediate follow-up when unambiguous
-        if len(candidates) == 1 and candidates[0][1] > -4:
-            return {"tool": "search_code", "query": candidates[0][2]}
-        return None
+            # No intent overlap: only allow immediate follow-up when unambiguous
+            if len(candidates) == 1 and candidates[0][1] > -4:
+                return {"tool": "search_code", "query": candidates[0][2]}
+        # Fall through to normal topic terms if the message names an explicit topic
+        topic_stops = _PRE_RETRIEVAL_STOP_WORDS | {
+            "which", "show", "explain", "code", "changes",
+            "callback", "listener", "complete", "full", "exact", "actual",
+            "do", "does", "did", "work", "works",
+        }
+        topic_terms = [t for t in _extract_query_terms(msg) if t not in topic_stops]
+        if not topic_terms:
+            return None
+        query = topic_terms[0]
     else:
         extra_stops = _PRE_RETRIEVAL_STOP_WORDS | {"which", "show", "explain", "code", "changes"}
         terms = [t for t in _extract_query_terms(msg) if t not in extra_stops]
@@ -905,6 +975,61 @@ def _action_fallback_patterns(message: str) -> List[str]:
         if tokens.intersection(keywords):
             return patterns
     return []
+
+
+def _filter_irrelevant_history_messages(
+    messages: List[LLMChatMessage],
+    current_message: str,
+    ws_lang: str,
+) -> List[LLMChatMessage]:
+    """Exclude unrelated assistant code blocks in another language when ws_lang is active."""
+    if not ws_lang or ws_lang not in ("JavaScript", "TypeScript"):
+        return messages
+    low = current_message.lower()
+    if any(
+        cue in low
+        for cue in (
+            "python", "previous", "you just wrote", "that function",
+            "that callback", "this callback", "this function", "this code",
+            "the code", "you gave me", "to it", "earlier", "above",
+            "modify", "continue", "compare",
+        )
+    ):
+        return messages
+
+    filtered: List[LLMChatMessage] = []
+    for i, m in enumerate(messages):
+        # Always preserve system messages and the final (current) user message
+        if m.role != "assistant" or i == len(messages) - 1:
+            filtered.append(m)
+            continue
+        c_low = (m.content or "").lower()
+        has_py = "```python" in c_low or "```py\n" in c_low or ("\ndef " in c_low and "```" in c_low)
+        has_js = "```js" in c_low or "```javascript" in c_low or "```ts" in c_low or "```typescript" in c_low
+        if has_py and not has_js:
+            continue
+        filtered.append(m)
+    return filtered
+
+
+def _is_verbatim_source_request(message: str) -> bool:
+    """Return True only when the user explicitly asks to display actual workspace source."""
+    low = message.strip().lower()
+    if not low:
+        return False
+    if re.match(r"^(explain|what\s+does|how\s+does|why\s+does|write|create|generate|compare|improve|fix|update|modify)\b", low):
+        return False
+    if any(p in low for p in ("write a new", "explain how", "compare ")):
+        return False
+    if re.match(
+        r"^(?:read|show(?:\s+me)?|display(?:\s+the\s+contents\s+of)?)\s+[a-z0-9_./\\-][a-z0-9_./\\()-]*\.(?:py|tsx|ts|jsx|js|html|htm|css|json|md)\b",
+        low,
+    ):
+        return True
+    has_display = bool(re.search(r"\b(show|display|provide|print|give)\b", low))
+    has_complete = bool(re.search(r"\b(complete|full|exact|actual)\b", low))
+    has_target = bool(re.search(r"\b(callback|function|event\s+handler|handler|source\s+code|source)\b", low))
+    return has_display and has_complete and has_target
 
 
 def _extract_handler_window(
@@ -1157,7 +1282,18 @@ async def codex(
                 (pre_req.get("query") or pre_req.get("path")) if pre_req else None,
             )
             if pre_req is not None:
-                pre_out = _execute_codex_tool(workspace_root, pre_req)
+                exec_req = pre_req
+                if pre_req.get("tool") == "read_file" and not _is_verbatim_source_request(request.message):
+                    file_parts = set(re.findall(r"[a-z0-9]+", str(pre_req.get("path", "")).lower()))
+                    topic_terms = [
+                        t for t in _extract_query_terms(request.message)
+                        if t not in _PRE_RETRIEVAL_STOP_WORDS
+                        and t not in {"logic", "handling"}
+                        and t not in file_parts
+                    ]
+                    if topic_terms:
+                        exec_req = {**pre_req, "terms": topic_terms}
+                pre_out = _execute_codex_tool(workspace_root, exec_req)
                 pre_tool_label = pre_req["tool"]
                 if (
                     (pre_req["tool"] == "search_symbols" and (
@@ -1234,19 +1370,60 @@ async def codex(
                     if (not pre_out or pre_out == "No matches found." or pre_out.startswith("Error:"))
                     else len([ln for ln in pre_out.splitlines() if ln.strip()])
                 )
+                raw_pre_out = pre_out
                 if (
                     pre_out
                     and pre_out != "No matches found."
                     and not pre_out.startswith("Error:")
-                    and pre_out[:80] not in workspace_context
                 ):
                     if len(pre_out) > 2000:
                         pre_out = pre_out[:1960] + "\n... [Truncated]"
-                    pre_block = (
-                        f"\n\nPre-retrieval result (untrusted workspace data for {pre_tool_label}):\n"
-                        f"{pre_out}"
-                    )
                     extra_evidence.append(f"[Workspace File: pre_retrieval]\n{pre_out}")
+                    if pre_out[:80] not in workspace_context:
+                        pre_block = (
+                            f"\n\nPre-retrieval result (untrusted workspace data for {pre_tool_label}):\n"
+                            f"{pre_out}"
+                        )
+                if (
+                    _is_verbatim_source_request(request.message)
+                    and raw_pre_out
+                    and raw_pre_out != "No matches found."
+                    and not raw_pre_out.startswith("Error:")
+                    and raw_pre_out.count("[Workspace File: ") <= 1
+                ):
+                    hdr_m = re.match(
+                        r"^(?:\[Workspace File:\s*([^\]]+)\]|File:\s*([^\n]+))\n([\s\S]+)$",
+                        raw_pre_out,
+                    )
+                    if hdr_m:
+                        rel_p = (hdr_m.group(1) or hdr_m.group(2)).strip()
+                        body_lines = hdr_m.group(3).splitlines()
+                    elif pre_req.get("tool") == "read_file" and pre_req.get("path"):
+                        rel_p = str(pre_req["path"]).strip()
+                        body_lines = raw_pre_out.splitlines()
+                    else:
+                        rel_p = ""
+                        body_lines = []
+                    if rel_p and len(body_lines) >= 2:
+                            ext = Path(rel_p).suffix.lstrip(".").lower()
+                            lang = {"py": "python", "js": "javascript", "ts": "typescript", "tsx": "tsx", "jsx": "jsx", "html": "html", "htm": "html"}.get(ext, "")
+                            raw_code = "\n".join(
+                                re.sub(r"^\d+:\s?", "", ln, count=1) for ln in body_lines
+                            )
+                            logger.info(
+                                "codex_verbatim_source_delivery request_id=%s path=%s chars=%d",
+                                request_id,
+                                rel_p,
+                                len(raw_code),
+                            )
+                            return ChatResponse(
+                                request_id=request_id,
+                                reply=f"Retrieved verbatim source from `{rel_p}`:\n```{lang}\n{raw_code}\n```",
+                                model="deterministic-source",
+                                provider="workspace",
+                                usage={},
+                                workspace_excerpts=excerpts,
+                            )
                 logger.info(
                     "codex_pre_retrieval_exec request_id=%s tool=%s success=%s matches=%d raw_chars=%d pre_block_chars=%d has_addTodoItem_raw=%s has_addTodoItem_capped=%s",
                     request_id,
@@ -1291,6 +1468,30 @@ async def codex(
             "8. When evidence is incomplete, explain what is verified and what remains unverified rather than guessing.\n"
             "9. If prior conversation messages conflict with the supplied source, trust the supplied source and correct earlier claims.\n"
             "10. Do not repeat unsupported identifiers or line numbers from previous assistant messages as verified facts.\n\n"
+            "CODE EXPLANATION ACCURACY:\n"
+            "1. Execution order: Explain multi-step callbacks in exact source execution order (input validation, object creation, array/state mutation, persistence, form reset, and UI rendering when present).\n"
+            "2. Exact semantics: Explain operations using their actual language semantics (for JavaScript arrays, unshift() inserts at the beginning, while push() appends at the end).\n"
+            "3. Separate operations: Never describe object initialization and array insertion as the same operation; explain each statement independently.\n"
+            "4. Source accuracy: Describe only operations supported by supplied workspace evidence; do not invent functions, storage operations, or execution steps.\n\n"
+            "5. Verbatim source reproduction: When asked to show, display, or provide an actual callback, function, or code from the workspace, reproduce the retrieved source faithfully and preserve its original statements and execution order; do not replace it with illustrative code or invented statements, and state if complete source is unavailable.\n\n"
+            "DIRECT CODE GENERATION:\n"
+            "For explicit requests to write, create, implement, or generate new code: answer directly, put requested code first in a complete concise code block without lengthy preambles or repeated reasoning, keep explanations brief, build on relevant previous code for follow-ups, make reasonable assumptions when clear, and do not claim to have modified workspace files.\n\n"
+        )
+        ws_lang = ""
+        if excerpts:
+            first_ext = Path(str(excerpts[0].get("path", ""))).suffix.lower()
+            ws_lang = {
+                ".html": "JavaScript", ".htm": "JavaScript", ".js": "JavaScript", ".jsx": "JavaScript",
+                ".ts": "TypeScript", ".tsx": "TypeScript", ".py": "Python",
+            }.get(first_ext, "")
+        if ws_lang:
+            messages = _filter_irrelevant_history_messages(messages, request.message, ws_lang)
+            codex_instructions += (
+                f"WORKSPACE LANGUAGE: The active workspace primarily uses {ws_lang}. "
+                f"When generating new code without an explicit language in the user's request, use {ws_lang}; "
+                "if the user explicitly requests another language, use the requested language.\n\n"
+            )
+        codex_instructions += (
             "You may optionally request a read-only workspace tool using a single fenced block:\n"
             "```codex-tool\n"
             "{\"tool\":\"search_files|search_code|search_symbols\",\"query\":\"term\"}\n"
@@ -1387,6 +1588,27 @@ async def codex(
     grounding_evidence = "\n\n".join(
         p for p in [workspace_context, *extra_evidence] if p
     )
+    low_msg = request.message.lower()
+    if (
+        not extra_evidence
+        and request.history
+        and any(
+            cue in low_msg
+            for cue in (
+                "this function", "that function", "this callback", "that callback",
+                "to it", "you gave me", "you just wrote", "the code",
+            )
+        )
+    ):
+        hist_code = "\n\n".join(
+            getattr(h, "content", "") or ""
+            for h in request.history[-4:]
+            if getattr(h, "role", None) == "assistant" and "```" in (getattr(h, "content", "") or "")
+        )
+        if hist_code:
+            grounding_evidence = "\n\n".join(
+                p for p in [grounding_evidence, f"[Workspace File: conversation_history]\n{hist_code}"] if p
+            )
     validated_reply = (
         validate_codex_grounding(result.content, grounding_evidence)
         if grounding_evidence

@@ -122,6 +122,17 @@ def test_codex_strict_grounding_instructions_in_prompt():
             assert "Not verified in the supplied source." in sys_prompts
             assert "Never invent function names" in sys_prompts
             assert "trust the supplied source" in sys_prompts
+            assert "CODE EXPLANATION ACCURACY" in sys_prompts
+            assert "exact source execution order" in sys_prompts
+            assert "unshift() inserts at the beginning" in sys_prompts
+            assert "push() appends at the end" in sys_prompts
+            assert "Never describe object initialization and array insertion as the same operation" in sys_prompts
+            assert "do not invent functions, storage operations, or execution steps" in sys_prompts
+            assert "Verbatim source reproduction" in sys_prompts
+            assert "reproduce the retrieved source faithfully" in sys_prompts
+            assert "do not replace it with illustrative code" in sys_prompts
+            assert "DIRECT CODE GENERATION" in sys_prompts
+            assert "answer directly, put requested code first" in sys_prompts
     finally:
         app.dependency_overrides.clear()
 
@@ -596,6 +607,7 @@ def test_action_fallback_patterns_and_codex_integration():
     from unittest.mock import AsyncMock, MagicMock, patch
     from fastapi.testclient import TestClient
     from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _action_fallback_patterns, get_current_user
 
     assert _action_fallback_patterns("Find the function that adds a todo item.")[0] == "addEventListener('submit'"
@@ -622,12 +634,12 @@ def test_action_fallback_patterns_and_codex_integration():
         fake_user = MagicMock(id="u1", username="tester")
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(
-            return_value=MagicMock(content="The submit handler is on `taskForm`.", model="qwen3", usage={})
+            return_value=MagicMock(content="The submit handler is on `taskForm`.", model="qwen3", provider="ollama", usage={})
         )
         app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
         try:
-            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)), \
-                 patch("backend.app.api.routes.codex.get_llm_provider", return_value=fake_llm):
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
                 client = TestClient(app)
                 resp = client.post(
                     "/api/codex",
@@ -973,5 +985,817 @@ def test_inner_statement_expands_enclosing_handler_in_codex(caplog):
                 "codex_pre_retrieval_exec" in r.message and "matches=8" in r.message
                 for r in caplog.records
             )
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_deterministic_verbatim_source_delivery():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _is_verbatim_source_request, get_current_user
+
+    assert _is_verbatim_source_request("Show the complete callback.") is True
+    assert _is_verbatim_source_request("Display the full function.") is True
+    assert _is_verbatim_source_request("Explain how this callback works.") is False
+    assert _is_verbatim_source_request("What does tasks.unshift(newTask) do?") is False
+    assert _is_verbatim_source_request("Write a new callback.") is False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        callback_src = (
+            "taskForm.addEventListener('submit', (e) => {\n"
+            "  e.preventDefault();\n"
+            "  tasks.unshift(newTask);\n"
+            "});"
+        )
+        (root / "todo.html").write_text(
+            f"<html><body><script>\n{callback_src}\n</script></body></html>\n",
+            encoding="utf-8",
+        )
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="LLM explanation.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                # 1. Explicit complete-source request -> deterministic delivery (no LLM call)
+                resp1 = client.post(
+                    "/api/codex",
+                    json={
+                        "message": "Show the complete callback that creates a todo item.",
+                        "workspace_token": "tok",
+                        "history": [{"role": "user", "content": "const taskForm = oldHistory();"}],
+                    },
+                )
+                assert resp1.status_code == 200
+                data1 = resp1.json()
+                assert data1["model"] == "deterministic-source"
+                assert callback_src in data1["reply"]
+                assert "oldHistory" not in data1["reply"]
+                assert "**Source-grounding warning:**" not in data1["reply"]
+                assert fake_llm.chat.call_count == 0
+
+                # 2. Ordinary explanation -> uses existing LLM path
+                resp2 = client.post(
+                    "/api/codex",
+                    json={"message": "Explain how a todo item is created.", "workspace_token": "tok"},
+                )
+                assert resp2.status_code == 200
+                assert fake_llm.chat.call_count == 1
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_extra_evidence_preserved_when_prefix_in_workspace_context():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "todo.html").write_text(
+            "<html><body><script>\n"
+            "taskForm.addEventListener('submit', (e) => {\n"
+            "  e.preventDefault();\n"
+            "  tasks.unshift(newTask);\n"
+            "  emptyState.classList.add('hidden');\n"
+            "});\n"
+            "</script></body></html>\n",
+            encoding="utf-8",
+        )
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(
+                content="Updates `tasks` and toggles `hidden`.",
+                model="qwen3",
+                provider="ollama",
+                usage={},
+            )
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Explain how a todo item is created.", "workspace_token": "tok"},
+                )
+            assert resp.status_code == 200
+            reply = resp.json()["reply"]
+            assert "**Source-grounding warning:**" not in reply
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_followup_fallthrough_and_workspace_language_context():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _detect_workspace_pre_retrieval, get_current_user
+
+    # 1. Explicit topic in callback request falls through to topic retrieval
+    assert _detect_workspace_pre_retrieval("Show the complete callback that creates a todo item.", history=[]) == {
+        "tool": "search_code",
+        "query": "todo",
+    }
+    # 2. Short anaphoric follow-up without history returns None
+    assert _detect_workspace_pre_retrieval("Show the complete callback.", history=[]) is None
+    # 3. Short anaphoric follow-up with history still resolves referent
+    hist = [SimpleNamespace(role="user", content="Find the click handler for theme-toggle")]
+    assert _detect_workspace_pre_retrieval("Show the complete callback.", history=hist) == {
+        "tool": "search_code",
+        "query": "theme-toggle",
+    }
+
+    # 4. Workspace language context injected for active HTML/JS workspace
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "todo.html").write_text("<html><body><script>const x = 1;</script></body></html>\n", encoding="utf-8")
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="```js\nfunction validateEmail(e) { return true; }\n```", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Write a callback that validates an email address.", "workspace_token": "tok"},
+                )
+            assert resp.status_code == 200
+            sys_prompt = "\n".join(m.content for m in fake_llm.chat.call_args[0][0] if m.role == "system")
+            assert "WORKSPACE LANGUAGE: The active workspace primarily uses JavaScript." in sys_prompt
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_history_relevance_filtering_and_workspace_language_priority():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "todo.html").write_text("<html><body><script>const x = 1;</script></body></html>\n", encoding="utf-8")
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="ok", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        history = [
+            {"role": "user", "content": "Write an email validator."},
+            {"role": "assistant", "content": "```python\ndef validate_email(e):\n    return '@' in e\n```"},
+            {"role": "user", "content": "What does todo.html do?"},
+            {"role": "assistant", "content": "It renders a task list."},
+        ]
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                # Test A & G: Unrelated Python code block excluded, relevant explanation preserved
+                resp1 = client.post(
+                    "/api/codex",
+                    json={
+                        "message": "Write a callback for task creation.",
+                        "workspace_token": "tok",
+                        "history": history,
+                    },
+                )
+                assert resp1.status_code == 200
+                sent1 = "\n".join(m.content for m in fake_llm.chat.call_args[0][0])
+                assert "def validate_email" not in sent1
+                assert "It renders a task list." in sent1
+
+                # Test B & D: Explicit Python follow-up preserves Python history
+                resp2 = client.post(
+                    "/api/codex",
+                    json={
+                        "message": "Modify the Python function you just wrote.",
+                        "workspace_token": "tok",
+                        "history": history,
+                    },
+                )
+                assert resp2.status_code == 200
+                sent2 = "\n".join(m.content for m in fake_llm.chat.call_args[0][0])
+                assert "def validate_email" in sent2
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_natural_followup_cues_preserve_python_history():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "todo.html").write_text("<html><body><script>const x = 1;</script></body></html>\n", encoding="utf-8")
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="ok", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        history = [
+            {"role": "user", "content": "Write an email validator."},
+            {"role": "assistant", "content": "```python\ndef validate_email(e):\n    return '@' in e\n```"},
+        ]
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                for msg in (
+                    "Can you improve this callback?",
+                    "Add error handling to it.",
+                    "What does this function do?",
+                    "Fix the code you gave me.",
+                ):
+                    resp = client.post(
+                        "/api/codex",
+                        json={"message": msg, "workspace_token": "tok", "history": history},
+                    )
+                    assert resp.status_code == 200
+                    sent = "\n".join(m.content for m in fake_llm.chat.call_args[0][0])
+                    assert "def validate_email" in sent, f"Expected Python history preserved for: {msg}"
+
+                # Generic "improve" without historical referent still excludes unrelated Python
+                resp_new = client.post(
+                    "/api/codex",
+                    json={
+                        "message": "Improve task sorting in todo.html",
+                        "workspace_token": "tok",
+                        "history": history,
+                    },
+                )
+                assert resp_new.status_code == 200
+                sent_new = "\n".join(m.content for m in fake_llm.chat.call_args[0][0])
+                assert "def validate_email" not in sent_new
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_four_reliability_corrections():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _detect_workspace_pre_retrieval, get_current_user
+
+    # 1. Generic "do" must not become a symbol-search query
+    assert _detect_workspace_pre_retrieval("What does this function do?") is None
+
+    # 2. Explicit filename references route to read_file / search_files
+    assert _detect_workspace_pre_retrieval("Improve task sorting in todo.html.") == {
+        "tool": "read_file",
+        "path": "todo.html",
+    }
+    assert _detect_workspace_pre_retrieval("Find which file contains createTask")["tool"] == "search_files"
+
+    # 3. Conversation-generated function explanation avoids false workspace warning
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "todo.html").write_text("<html><body><script>const x = 1;</script></body></html>\n", encoding="utf-8")
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(
+                content="`validateEmail(email)` checks whether `email` contains `@`.",
+                model="qwen3",
+                provider="ollama",
+                usage={},
+            )
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        history = [
+            {"role": "user", "content": "Write an email validator."},
+            {"role": "assistant", "content": "```javascript\nfunction validateEmail(email) { return email.includes('@'); }\n```"},
+        ]
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "What does this function do?", "workspace_token": "tok", "history": history},
+                )
+            assert resp.status_code == 200
+            reply = resp.json()["reply"]
+            assert "**Source-grounding warning:**" not in reply
+            sys_prompt = "\n".join(m.content for m in fake_llm.chat.call_args[0][0] if m.role == "system")
+            assert "answer directly, put requested code first" in sys_prompt
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_verbatim_file_delivery_and_svg_css_allowlist():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import (
+        _is_verbatim_source_request,
+        get_current_user,
+        validate_codex_grounding,
+    )
+
+    assert _is_verbatim_source_request("Read todo.html") is True
+    assert _is_verbatim_source_request("Show me todo.html") is True
+    assert _is_verbatim_source_request("Display the contents of todo.html") is True
+    assert _is_verbatim_source_request("Improve task sorting in todo.html.") is False
+
+    # SVG/CSS allowlist does not flag standard values, but still flags unknown identifiers
+    ws_ev = "[Workspace File: todo.html]\n1: <svg></svg>"
+    ok_reply = validate_codex_grounding(
+        "Uses `currentColor`, `round`, `butt`, `square`, `none`, `evenodd`, `nonzero`.",
+        ws_ev,
+    )
+    assert "**Source-grounding warning:**" not in ok_reply
+    bad_reply = validate_codex_grounding("Calls `missingProjectFn` with `currentColor`.", ws_ev)
+    assert "`missingProjectFn`" in bad_reply
+    assert "`currentColor`" not in bad_reply.split("**Source-grounding warning:**")[-1]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        body = "\n".join(f"const line_{i} = {i};" for i in range(1, 120))
+        (root / "todo.html").write_text(f"<script>\n{body}\n</script>\n", encoding="utf-8")
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="LLM response.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp1 = client.post(
+                    "/api/codex",
+                    json={"message": "Read todo.html", "workspace_token": "tok"},
+                )
+                assert resp1.status_code == 200
+                assert resp1.json()["model"] == "deterministic-source"
+                assert "const line_1 = 1;" in resp1.json()["reply"]
+                assert fake_llm.chat.call_count == 0
+
+                resp2 = client.post(
+                    "/api/codex",
+                    json={"message": "Improve task sorting in todo.html.", "workspace_token": "tok"},
+                )
+                assert resp2.status_code == 200
+                assert fake_llm.chat.call_count == 1
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_modification_intent_pre_retrieval_and_verbatim_exclusion():
+    from backend.app.api.routes.codex import (
+        _detect_workspace_pre_retrieval,
+        _is_verbatim_source_request,
+    )
+
+    # A. Modification requests with filenames: file-based pre-retrieval, no verbatim delivery
+    for msg in (
+        "Improve task sorting in todo.html",
+        "Fix the task sorting logic in todo.html",
+    ):
+        assert _detect_workspace_pre_retrieval(msg) == {"tool": "read_file", "path": "todo.html"}
+        assert _is_verbatim_source_request(msg) is False
+
+    # B. Modification requests without filenames: meaningful pre-retrieval, no fabricated names
+    req_filter = _detect_workspace_pre_retrieval("Update the task filtering function")
+    assert req_filter == {"tool": "search_symbols", "query": "task"}
+    assert _is_verbatim_source_request("Update the task filtering function") is False
+
+    req_valid = _detect_workspace_pre_retrieval("Modify the task validation logic")
+    assert req_valid == {"tool": "search_code", "query": "task"}
+    assert _is_verbatim_source_request("Modify the task validation logic") is False
+
+    req_err = _detect_workspace_pre_retrieval("Improve the error handling")
+    assert req_err == {"tool": "search_code", "query": "error"}
+
+    # Empty or generic requests do not trigger unnecessary retrieval
+    assert _detect_workspace_pre_retrieval("") is None
+    assert _detect_workspace_pre_retrieval("   ") is None
+    assert _detect_workspace_pre_retrieval("Hello there") is None
+
+    # C. Existing behavior preserved
+    assert _is_verbatim_source_request("Read todo.html") is True
+    assert _is_verbatim_source_request("Show me todo.html") is True
+    assert _is_verbatim_source_request("Explain todo.html") is False
+
+
+def test_query_relevant_file_window_retrieval():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import (
+        _detect_workspace_pre_retrieval,
+        _execute_codex_tool,
+        get_current_user,
+        validate_codex_grounding,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        # Test A & B: Substantial HTML/CSS (> 2,500 chars) before JS sorting function near the end
+        css_block = "\n".join(f".item-{i} {{ margin: {i}px; padding: 4px; color: #333; }}" for i in range(1, 70))
+        html_content = (
+            f"<!DOCTYPE html>\n<html>\n<head>\n<style>\n{css_block}\n</style>\n</head>\n"
+            "<body>\n<ul id=\"todo-list\"></ul>\n<script>\n"
+            "function sortTasksByPriority(tasks) {\n"
+            "  return [...tasks].sort((a, b) => a.priority - b.priority);\n"
+            "}\n"
+            "function renderSortedTasks(tasks) {\n"
+            "  const sorted = sortTasksByPriority(tasks);\n"
+            "  return sorted;\n"
+            "}\n"
+            "</script>\n</body>\n</html>\n"
+        )
+        assert len(html_content) > 2500
+        (root / "todo.html").write_text(html_content, encoding="utf-8")
+        (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
+
+        # Test A/B: _execute_codex_tool retrieves the sorting function with original line numbers
+        req = _detect_workspace_pre_retrieval("Improve task sorting in todo.html")
+        assert req == {"tool": "read_file", "path": "todo.html"}
+        out = _execute_codex_tool(str(root), {**req, "terms": ["sorting", "task"]})
+        assert "sortTasksByPriority" in out
+        assert "77:" in out or "78:" in out
+
+        # Test C: Multiple relevant sections within _MAX_TOOL_OUTPUT_CHARS
+        multi_out = _execute_codex_tool(
+            str(root),
+            {"tool": "read_file", "path": "todo.html", "terms": ["sorting", "sorttasksbypriority", "rendersortedtasks"]},
+        )
+        assert "sortTasksByPriority" in multi_out
+        assert "renderSortedTasks" in multi_out
+        assert len(multi_out) <= 4000
+
+        # Test E: No relevant match falls back safely without fabricating source
+        no_match_out = _execute_codex_tool(
+            str(root),
+            {"tool": "read_file", "path": "todo.html", "terms": ["nonexistentxyz"]},
+        )
+        assert "1: <!DOCTYPE html>" in no_match_out
+        assert "nonexistentxyz" not in no_match_out
+
+        # Test F: Security (sensitive files and path traversal remain blocked)
+        assert _execute_codex_tool(str(root), {"tool": "read_file", "path": ".env", "terms": ["secret"]}).startswith("Error:")
+        assert _execute_codex_tool(str(root), {"tool": "read_file", "path": "../outside.txt", "terms": ["x"]}).startswith("Error:")
+
+        # Test G: Grounding recognizes retrieved identifiers and flags unsupported ones
+        ev = f"[Workspace File: todo.html]\n{out}"
+        ok_reply = validate_codex_grounding("Update `sortTasksByPriority` in `todo.html`.", ev)
+        assert "**Source-grounding warning:**" not in ok_reply
+        bad_reply = validate_codex_grounding("Call `inventedHelperFn` in `todo.html`.", ev)
+        assert "`inventedHelperFn`" in bad_reply
+
+        # Test D: Explicit file reading still uses deterministic complete-file delivery
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="Checked `sortTasksByPriority`.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                r_read = client.post("/api/codex", json={"message": "Read todo.html", "workspace_token": "tok"})
+                assert r_read.status_code == 200
+                assert r_read.json()["model"] == "deterministic-source"
+                assert fake_llm.chat.call_count == 0
+
+                r_mod = client.post("/api/codex", json={"message": "Improve task sorting in todo.html", "workspace_token": "tok"})
+                assert r_mod.status_code == 200
+                assert r_mod.json()["model"] == "qwen3"
+                assert fake_llm.chat.call_count == 1
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_competing_functions_ranking_and_determinism():
+    from backend.app.api.routes.codex import _execute_codex_tool
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        spacer = "\n".join(f"// filler line {i}" for i in range(1, 41))
+        html_content = (
+            "<!DOCTYPE html>\n<html>\n<body>\n<script>\n"
+            "function filterTasks(tasks, status) {\n  return tasks.filter(t => t.status === status);\n}\n"
+            f"{spacer}\n"
+            "function deleteTask(tasks, id) {\n  return tasks.filter(t => t.id !== id);\n}\n"
+            f"{spacer}\n"
+            "function updateTaskStatus(tasks, id, done) {\n  return tasks.map(t => t.id === id ? {...t, done} : t);\n}\n"
+            f"{spacer}\n"
+            "function sortTasksByPriority(tasks) { // sorting\n  return [...tasks].sort((a, b) => a.priority - b.priority);\n}\n"
+            "function renderSortedTasks(tasks) {\n  return sortTasksByPriority(tasks);\n}\n"
+            "</script>\n</body>\n</html>\n"
+        )
+        (root / "todo.html").write_text(html_content, encoding="utf-8")
+
+        req = {"tool": "read_file", "path": "todo.html", "terms": ["task", "sorting"]}
+        out1 = _execute_codex_tool(str(root), req)
+        out2 = _execute_codex_tool(str(root), req)
+
+        assert out1 == out2
+        assert "sortTasksByPriority" in out1
+        assert "renderSortedTasks" in out1
+        # Sorting window must appear before generic task-only windows
+        assert out1.index("sortTasksByPriority") < out1.index("filterTasks")
+        # Original 1-based line numbers preserved
+        sort_line = next(
+            i + 1 for i, ln in enumerate(html_content.splitlines()) if "function sortTasksByPriority" in ln
+        )
+        assert f"{sort_line}: function sortTasksByPriority" in out1
+
+        # Generic task-only query still retrieves task functions
+        generic_out = _execute_codex_tool(str(root), {"tool": "read_file", "path": "todo.html", "terms": ["task"]})
+        assert "filterTasks" in generic_out
+
+
+def test_actual_llm_prompt_receives_sorted_source():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        css_block = "\n".join(f".c-{i} {{ margin: {i}px; }}" for i in range(1, 90))
+        html_content = (
+            f"<!DOCTYPE html>\n<html>\n<head>\n<style>\n{css_block}\n</style>\n</head>\n"
+            "<body>\n<script>\n"
+            "function sortTasksByPriority(tasks) {\n"
+            "  return [...tasks].sort((a, b) => a.priority - b.priority);\n"
+            "}\n"
+            "</script>\n</body>\n</html>\n"
+        )
+        (root / "todo.html").write_text(html_content, encoding="utf-8")
+
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.provider_name = "ollama"
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="Updated `sortTasksByPriority`.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Improve task sorting in todo.html", "workspace_token": "tok"},
+                )
+                assert resp.status_code == 200
+                assert fake_llm.chat.call_count == 1
+                sent_messages = fake_llm.chat.call_args[0][0]
+                system_text = "\n".join(m.content for m in sent_messages if m.role == "system")
+                assert "todo.html" in system_text
+                assert "sortTasksByPriority" in system_text
+                sort_line = next(
+                    i + 1 for i, ln in enumerate(html_content.splitlines()) if "function sortTasksByPriority" in ln
+                )
+                assert f"{sort_line}: function sortTasksByPriority" in system_text
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_query_term_normalization_variations():
+    from backend.app.api.routes.codex import _extract_relevant_excerpt
+
+    cases = [
+        ("sorting", "function sortTasks(items) { return items.slice().sort(); }", "sortTasks"),
+        ("sorting", "function sortTasksByPriority(items) { return items; }", "sortTasksByPriority"),
+        ("sorted", "function sortTasks(items) { return items.slice().sort(); }", "sortTasks"),
+        ("updated", "function updateTaskStatus(id, done) { return { id, done }; }", "updateTaskStatus"),
+        ("updating", "function updateTaskStatus(id, done) { return { id, done }; }", "updateTaskStatus"),
+        ("filtering", "function filterTasks(items, q) { return items.filter(Boolean); }", "filterTasks"),
+        ("filtered", "function filterTasks(items, q) { return items.filter(Boolean); }", "filterTasks"),
+        ("deleting", "function deleteTask(id) { return id; }", "deleteTask"),
+        ("deleted", "function deleteTask(id) { return id; }", "deleteTask"),
+        ("rendering", "function renderSortedTasks(items) { return items; }", "renderSortedTasks"),
+    ]
+    for term, code_line, expected_ident in cases:
+        excerpt, used = _extract_relevant_excerpt(code_line, [term])
+        assert used is True
+        assert expected_ident in excerpt
+
+
+def test_competing_functions_without_comments_and_llm_prompt():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _execute_codex_tool, get_current_user
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        spacer = "\n".join(f"// line {i}" for i in range(1, 41))
+        html_content = (
+            "<!DOCTYPE html>\n<html>\n<body>\n<script>\n"
+            "function filterTasks(tasks, status) {\n  return tasks.filter(t => t.status === status);\n}\n"
+            f"{spacer}\n"
+            "function deleteTask(tasks, id) {\n  return tasks.filter(t => t.id !== id);\n}\n"
+            f"{spacer}\n"
+            "function updateTaskStatus(tasks, id, done) {\n  return tasks.map(t => t.id === id ? {...t, done} : t);\n}\n"
+            f"{spacer}\n"
+            "function sortTasksByPriority(tasks) {\n  return [...tasks].sort((a, b) => a.priority - b.priority);\n}\n"
+            "function renderSortedTasks(tasks) {\n  return sortTasksByPriority(tasks);\n}\n"
+            "</script>\n</body>\n</html>\n"
+        )
+        (root / "todo.html").write_text(html_content, encoding="utf-8")
+
+        out = _execute_codex_tool(
+            str(root),
+            {"tool": "read_file", "path": "todo.html", "terms": ["task", "sorting"]},
+        )
+        assert "sortTasksByPriority" in out
+        assert "renderSortedTasks" in out
+        assert out.index("sortTasksByPriority") < out.index("filterTasks")
+
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.provider_name = "ollama"
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="Updated `sortTasksByPriority`.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Improve task sorting in todo.html", "workspace_token": "tok"},
+                )
+                assert resp.status_code == 200
+                sent_messages = fake_llm.chat.call_args[0][0]
+                system_text = "\n".join(m.content for m in sent_messages if m.role == "system")
+                assert "todo.html" in system_text
+                assert "sortTasksByPriority" in system_text
+                sort_line = next(
+                    i + 1 for i, ln in enumerate(html_content.splitlines()) if "function sortTasksByPriority" in ln
+                )
+                assert f"{sort_line}: function sortTasksByPriority" in system_text
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_doubled_consonant_normalization_and_llm_prompt():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _extract_relevant_excerpt, get_current_user
+
+    cases = [
+        ("stopping", "function stopTask(id) { return id; }", "stopTask"),
+        ("running", "function runProcess(cfg) { return cfg; }", "runProcess"),
+        ("planning", "function planTasks(items) { return items; }", "planTasks"),
+        ("beginning", "function beginSession(user) { return user; }", "beginSession"),
+        ("setting", "function setStatus(val) { return val; }", "setStatus"),
+    ]
+    for term, code_line, expected_ident in cases:
+        excerpt, used = _extract_relevant_excerpt(code_line, [term])
+        assert used is True
+        assert expected_ident in excerpt
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        spacer = "\n".join(f"// filler {i}" for i in range(1, 90))
+        js_content = f"{spacer}\nfunction stopTask(id) {{\n  return id;\n}}\n"
+        (root / "worker.js").write_text(js_content, encoding="utf-8")
+
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.provider_name = "ollama"
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="Checked `stopTask`.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Fix stopping in worker.js", "workspace_token": "tok"},
+                )
+                assert resp.status_code == 200
+                sent_messages = fake_llm.chat.call_args[0][0]
+                system_text = "\n".join(m.content for m in sent_messages if m.role == "system")
+                assert "worker.js" in system_text
+                assert "stopTask" in system_text
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_identifier_boundary_matching():
+    from backend.app.api.routes.codex import _extract_relevant_excerpt, _line_matches_variant
+
+    assert _line_matches_variant("const m = taskManager();", "task") is True
+    assert _line_matches_variant("class TaskManager {}", "task") is True
+    assert _line_matches_variant("const x = task_manager;", "task") is True
+    assert _line_matches_variant("const s = task_manager_state;", "task") is True
+    assert _line_matches_variant("const b = taskbar;", "task") is False
+    assert _line_matches_variant("function sortTasks() {}", "sort") is True
+    assert _line_matches_variant("function updateTaskStatus() {}", "update") is True
+    assert _line_matches_variant("// handle task queue", "task") is True
+
+    excerpt, used = _extract_relevant_excerpt("const b = taskbar;", ["task"])
+    assert used is False
+    assert "Fallback excerpt" in excerpt
+
+
+def test_acronym_aware_pascalcase_matching_and_llm_prompt():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _line_matches_variant, get_current_user
+
+    # A. Acronym tokenization
+    assert _line_matches_variant("class HTMLTaskRenderer {}", "task") is True
+    assert _line_matches_variant("class XMLParser {}", "parser") is True
+    assert _line_matches_variant("class URLBuilder {}", "builder") is True
+    assert _line_matches_variant("class HTTPRequestHandler {}", "request") is True
+    assert _line_matches_variant("class JSONDataLoader {}", "data") is True
+    assert _line_matches_variant("function getHTMLContent() {}", "content") is True
+    assert _line_matches_variant("function parseXMLFile() {}", "xml") is True
+
+    # B. Existing matching preservation
+    assert _line_matches_variant("const m = taskManager();", "task") is True
+    assert _line_matches_variant("class TaskManager {}", "task") is True
+    assert _line_matches_variant("const x = task_manager;", "task") is True
+    assert _line_matches_variant("const s = task_manager_state;", "task") is True
+    assert _line_matches_variant("function sortTasks() {}", "sort") is True
+    assert _line_matches_variant("function updateTaskStatus() {}", "update") is True
+
+    # C. False-positive protection
+    assert _line_matches_variant("const a = taskbar;", "task") is False
+    assert _line_matches_variant("const b = taskboard;", "task") is False
+    assert _line_matches_variant("const c = tasklist;", "task") is False
+
+    # D. Actual retrieval and LLM prompt integration
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        spacer = "\n".join(f"// filler {i}" for i in range(1, 90))
+        js_content = (
+            f"{spacer}\n"
+            "class HTMLTaskRenderer {\n"
+            "  render(items) {\n    return items;\n  }\n"
+            "}\n"
+        )
+        (root / "renderer.js").write_text(js_content, encoding="utf-8")
+
+        fake_user = MagicMock(id="u1", username="tester")
+        fake_llm = MagicMock()
+        fake_llm.provider_name = "ollama"
+        fake_llm.chat = AsyncMock(
+            return_value=MagicMock(content="Checked `HTMLTaskRenderer`.", model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        try:
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Update task rendering in renderer.js", "workspace_token": "tok"},
+                )
+                assert resp.status_code == 200
+                sent_messages = fake_llm.chat.call_args[0][0]
+                system_text = "\n".join(m.content for m in sent_messages if m.role == "system")
+                assert "renderer.js" in system_text
+                assert "HTMLTaskRenderer" in system_text
+                cls_line = next(
+                    i + 1 for i, ln in enumerate(js_content.splitlines()) if "class HTMLTaskRenderer" in ln
+                )
+                assert f"{cls_line}: class HTMLTaskRenderer" in system_text
         finally:
             app.dependency_overrides.clear()
