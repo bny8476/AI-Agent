@@ -58,6 +58,14 @@ export async function openWorkspaceInExplorer(workspaceToken: string): Promise<v
   if (!res.ok) throw new Error(await parseError(res, "Failed to open in Explorer"));
 }
 
+export class WorkspaceExpiredError extends Error {
+  readonly status = 404;
+  constructor(message = "This workspace session has expired. Please reopen the folder to continue.") {
+    super(message);
+    this.name = "WorkspaceExpiredError";
+  }
+}
+
 export async function checkWorkspaceStatus(
   workspaceToken: string
 ): Promise<{ valid: boolean; name?: string }> {
@@ -68,8 +76,30 @@ export async function checkWorkspaceStatus(
       headers: getAuthHeaders(),
     }
   );
+  if (res.status === 404) {
+    throw new WorkspaceExpiredError();
+  }
   if (!res.ok) throw new Error(await parseError(res, "Workspace session not found or expired"));
   return res.json() as Promise<{ valid: boolean; name?: string }>;
+}
+
+export async function handleWorkspaceStatusCheck(
+  workspaceToken: string,
+  getActiveToken: () => string | null,
+  storageKey: string,
+  onExpired: (message: string) => void
+): Promise<boolean> {
+  try {
+    await checkWorkspaceStatus(workspaceToken);
+    return true;
+  } catch (err) {
+    if (err instanceof WorkspaceExpiredError && getActiveToken() === workspaceToken) {
+      localStorage.removeItem(storageKey);
+      onExpired(err.message);
+      return false;
+    }
+    throw err;
+  }
 }
 
 export async function createTerminalSession(

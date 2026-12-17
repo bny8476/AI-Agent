@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { parseCodexDiffBlocks } from "./lib/codexDiffParser";
+import { AssistantActionBar } from "./components/Chat/MessageActions";
 import {
   Archive,
   ArrowDown,
@@ -19,15 +21,12 @@ import {
   RefreshCw,
   Settings,
   Share,
-  ThumbsDown,
-  ThumbsUp,
   Trash2,
   X,
 } from "lucide-react";
 import { ASSETS } from "./assets";
 import {
   DiffProposalRecord,
-  FileChangeInput,
   proposeCodexDiff,
 } from "./services/api";
 import {
@@ -359,9 +358,21 @@ export default function App() {
 
   const processCodexReplyProposals = async (replyText: string, wsToken?: string) => {
     if (!wsToken) return;
-    const fenceRe = /```(?:codex-diff|codex-command|json)\s*\n([\s\S]*?)```/g;
+    for (const diffProp of parseCodexDiffBlocks(replyText)) {
+      setDiffLoading(true);
+      setDiffError(null);
+      try {
+        const prop = await proposeCodexDiff(wsToken, diffProp.changes);
+        setActiveDiffProposal(prop);
+      } catch (err) {
+        setDiffError(err instanceof Error ? err.message : "Failed to load diff proposal");
+      } finally {
+        setDiffLoading(false);
+      }
+    }
+    const cmdFenceRe = /```(?:codex-command|json)\s*\n([\s\S]*?)```/g;
     let match: RegExpExecArray | null;
-    while ((match = fenceRe.exec(replyText)) !== null) {
+    while ((match = cmdFenceRe.exec(replyText)) !== null) {
       let parsed: unknown;
       try {
         parsed = JSON.parse(match[1].trim());
@@ -370,27 +381,7 @@ export default function App() {
       }
       if (!parsed || typeof parsed !== "object") continue;
       const obj = parsed as Record<string, unknown>;
-      if (obj.type === "codex_diff_proposal" && Array.isArray(obj.changes)) {
-        const validChanges: FileChangeInput[] = obj.changes.filter(
-          (c): c is FileChangeInput =>
-            Boolean(c) &&
-            typeof c === "object" &&
-            typeof (c as FileChangeInput).path === "string" &&
-            typeof (c as FileChangeInput).proposed_content === "string"
-        );
-        if (validChanges.length > 0) {
-          setDiffLoading(true);
-          setDiffError(null);
-          try {
-            const prop = await proposeCodexDiff(wsToken, validChanges);
-            setActiveDiffProposal(prop);
-          } catch (err) {
-            setDiffError(err instanceof Error ? err.message : "Failed to load diff proposal");
-          } finally {
-            setDiffLoading(false);
-          }
-        }
-      } else if (
+      if (
         obj.type === "codex_command_proposal" &&
         typeof obj.command === "string" &&
         obj.command.trim().length > 0
@@ -1721,6 +1712,8 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           setActiveDiffProposal(null);
           setDiffError(null);
         }}
+        onDiffApplied={() => {}}
+        onDiffRolledBack={() => {}}
         activeCommandApproval={activeCommandApproval}
         onCommandApprovalUpdated={(updated) => setActiveCommandApproval(updated)}
         onDismissCommandApproval={() => setActiveCommandApproval(null)}
@@ -2421,31 +2414,10 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                         </button>
 
                         {/* Action Bar */}
-                        <div className="flex items-center gap-1 text-[#8a8a8a] pt-0.5">
-                          <button type="button" title="Good response" className="p-1.5 rounded-full hover:bg-[#f5f5f5] hover:text-[#0d0d0d] cursor-pointer">
-                            <ThumbsUp className="size-3.5" />
-                          </button>
-                          <button type="button" title="Bad response" className="p-1.5 rounded-full hover:bg-[#f5f5f5] hover:text-[#0d0d0d] cursor-pointer">
-                            <ThumbsDown className="size-3.5" />
-                          </button>
-                          <button type="button" title="Copy" className="p-1.5 rounded-full hover:bg-[#f5f5f5] hover:text-[#0d0d0d] cursor-pointer">
-                            <Copy className="size-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="Share"
-                            onClick={() => navigator.clipboard?.writeText(window.location.href)}
-                            className="p-1.5 rounded-full hover:bg-[#f5f5f5] hover:text-[#0d0d0d] cursor-pointer"
-                          >
-                            <Share className="size-3.5" />
-                          </button>
-                          <button type="button" title="Regenerate" className="p-1.5 rounded-full hover:bg-[#f5f5f5] hover:text-[#0d0d0d] cursor-pointer">
-                            <RefreshCw className="size-3.5" />
-                          </button>
-                          <button type="button" title="More" className="p-1.5 rounded-full hover:bg-[#f5f5f5] hover:text-[#0d0d0d] cursor-pointer">
-                            <MoreHorizontal className="size-3.5" />
-                          </button>
-                        </div>
+                        <AssistantActionBar
+                          onCopy={() => navigator.clipboard?.writeText(msg.content || "")}
+                          onShare={() => navigator.clipboard?.writeText(window.location.href)}
+                        />
                       </div>
                     ) : (
                       <div className={`flex flex-col gap-1.5 max-w-[92%] ${msg.role === "user" ? "items-end group" : ""}`}>

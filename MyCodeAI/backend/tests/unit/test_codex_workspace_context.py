@@ -1799,3 +1799,471 @@ def test_acronym_aware_pascalcase_matching_and_llm_prompt():
                 assert f"{cls_line}: class HTMLTaskRenderer" in system_text
         finally:
             app.dependency_overrides.clear()
+
+
+def test_large_file_streaming_matching_parity(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import (
+        _extract_relevant_excerpt,
+        _extract_relevant_excerpt_streaming,
+    )
+
+    content = (
+        "function createTask(name) { return name; }\n"
+        "function create_task(name) { return name; }\n"
+        "class HTMLParser {}\n"
+        "function parseHTTPResponse(res) { return res; }\n"
+        "const taskbar = 1;\n"
+    )
+    f = tmp_path / "large_parity.js"
+    f.write_text(content, encoding="utf-8")
+
+    for terms, expected_ident, rejected_ident in [
+        (["create", "task"], "createTask", "taskbar"),
+        (["parser"], "HTMLParser", None),
+        (["http", "response"], "parseHTTPResponse", None),
+        (["sorting"], "createTask", None),
+    ]:
+        normal_ex, normal_used = _extract_relevant_excerpt(content, terms)
+        stream_ex, stream_used, scan_trunc, found_null = _extract_relevant_excerpt_streaming(f, terms)
+        assert scan_trunc is False and found_null is False
+        assert normal_used == stream_used
+        if normal_used:
+            assert stream_ex is not None
+            assert expected_ident in normal_ex and expected_ident in stream_ex
+            if rejected_ident:
+                assert rejected_ident not in normal_ex or "1:" in normal_ex
+        else:
+            assert stream_ex is not None and "Fallback excerpt" in stream_ex
+
+
+def test_codex_prompt_includes_targeted_patch_instructions(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    fake_user = MagicMock(id="u1", username="tester")
+    fake_llm = MagicMock()
+    fake_llm.provider_name = "ollama"
+    fake_llm.chat = AsyncMock(
+        return_value=MagicMock(content="Ok.", model="qwen3", provider="ollama", usage={})
+    )
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+    try:
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post("/api/codex", json={"message": "Update x in app.py", "workspace_token": "tok"})
+            assert resp.status_code == 200
+            sys_text = "\n".join(m.content for m in fake_llm.chat.call_args[0][0] if m.role == "system")
+            assert "codex-diff" in sys_text
+            assert "codex_diff_proposal" in sys_text
+            assert '"patches"' in sys_text
+            assert "start_line" in sys_text
+            assert '"original_text"' in sys_text
+            assert '"replacement_text"' in sys_text
+            assert '"proposed_content"' in sys_text
+            assert "8000 total patch chars" in sys_text
+            assert "42" not in sys_text
+            assert "<actual 1-based line>" not in sys_text
+            assert "integer" in sys_text
+            assert "actual 1-based line" in sys_text
+            assert "leading space" in sys_text
+            assert "EDIT-INTENT ROUTING" in sys_text
+            assert "NEVER substitute an ordinary" in sys_text
+            assert "does not modify an existing workspace file" in sys_text
+            assert "FINAL EDIT-PROPOSAL REMINDER" in sys_text
+            assert sys_text.index("FINAL EDIT-PROPOSAL REMINDER") > sys_text.index("EDIT-INTENT ROUTING")
+            assert "explicitly accepts" in sys_text
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_codex_grounding_json_proposals_and_ordinary_json() -> None:
+    from backend.app.api.routes.codex import validate_codex_grounding
+
+    ws_ev = "[Workspace File: test_calculator.py]\n1: def calculate_total(price):\n2:     return price\n"
+
+    # 1. Valid JSON-fenced codex_diff_proposal (flattened and canonical) not flagged
+    json_diff = (
+        "```json\n"
+        '{"type":"codex_diff_proposal","changes":[{"path":"test_calculator.py","start_line":2,"original_text":"    return price","replacement_text":"    return price * 2"}]}\n'
+        "```"
+    )
+    assert "**Source-grounding warning:**" not in validate_codex_grounding(json_diff, ws_ev)
+
+    # 2. Valid JSON-fenced codex_command_proposal not flagged
+    json_cmd = '```json\n{"type":"codex_command_proposal","command":"pytest -q"}\n```'
+    assert "**Source-grounding warning:**" not in validate_codex_grounding(json_cmd, ws_ev)
+
+    # 3. Ordinary JSON block remains subject to grounding checks
+    ordinary_json = '```json\n{"inventedKey": "inventedValue"}\n```'
+    assert "**Source-grounding warning:**" in validate_codex_grounding(ordinary_json, ws_ev)
+
+    # 4. Malformed or unknown proposal JSON is not exempted
+    malformed = '```json\n{"type":"codex_diff_proposal", broken}\n```'
+    assert "**Source-grounding warning:**" in validate_codex_grounding(malformed, ws_ev)
+    unknown_type = '```json\n{"type":"unknown_proposal","changes":[{"path":"x"}]}\n```'
+    assert "**Source-grounding warning:**" in validate_codex_grounding(unknown_type, ws_ev)
+
+
+def test_bounded_one_shot_codex_proposal_repair(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    calc = tmp_path / "test_calculator.py"
+    calc.write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
+    fake_user = MagicMock(id="u1", username="tester")
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+
+    try:
+        # 1. Successful one-shot repair (bad indentation -> repaired)
+        bad_reply = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"test_calculator.py","start_line":2,"original_text":"return price","replacement_text":"    return price * 2"}]}\n```'
+        good_reply = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"test_calculator.py","start_line":2,"original_text":"    return price","replacement_text":"    return price * 2"}]}\n```'
+        fake_llm = MagicMock()
+        fake_llm.provider_name = "ollama"
+        fake_llm.chat = AsyncMock(
+            side_effect=[
+                MagicMock(content=bad_reply, model="qwen3", provider="ollama", usage={}),
+                MagicMock(content=good_reply, model="qwen3", provider="ollama", usage={}),
+            ]
+        )
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post("/api/codex", json={"message": "Fix test_calculator.py", "workspace_token": "tok"})
+            assert resp.status_code == 200
+            assert fake_llm.chat.call_count == 2
+            assert '"    return price"' in resp.json()["reply"]
+            assert calc.read_text(encoding="utf-8") == "def calculate_total(price):\n    return price\n"
+
+        # 2. Failed repair stops after 1 retry and surfaces error
+        fake_llm_fail = MagicMock()
+        fake_llm_fail.provider_name = "ollama"
+        fake_llm_fail.chat = AsyncMock(
+            side_effect=[
+                MagicMock(content=bad_reply, model="qwen3", provider="ollama", usage={}),
+                MagicMock(content=bad_reply, model="qwen3", provider="ollama", usage={}),
+            ]
+        )
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm_fail
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post("/api/codex", json={"message": "Fix test_calculator.py", "workspace_token": "tok"})
+            assert resp.status_code == 200
+            assert fake_llm_fail.chat.call_count == 2
+            assert "**Proposal validation error:**" in resp.json()["reply"]
+
+        # 3. Invalid path "1" is rejected without repair/substitution
+        bad_path_reply = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"1","original_text":"return price","replacement_text":"return price * 2"}]}\n```'
+        fake_llm_path = MagicMock()
+        fake_llm_path.provider_name = "ollama"
+        fake_llm_path.chat = AsyncMock(
+            return_value=MagicMock(content=bad_path_reply, model="qwen3", provider="ollama", usage={})
+        )
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm_path
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post("/api/codex", json={"message": "Fix test_calculator.py", "workspace_token": "tok"})
+            assert resp.status_code == 200
+            assert fake_llm_path.chat.call_count == 1
+            assert "could not be verified" in resp.json()["reply"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_ordinary_code_edit_repair_trigger_and_exclusions(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    calc = tmp_path / "test_calculator.py"
+    calc.write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
+    fake_user = MagicMock(id="u1", username="tester")
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+
+    plain_py = "```python\ndef calculate_total(price):\n    return price * 2\n```"
+    good_diff = (
+        '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"test_calculator.py",'
+        '"start_line":2,"original_text":"    return price","replacement_text":"    return price * 2"}]}\n```'
+    )
+
+    try:
+        # Test A & H: Explicit edit + plain python -> 1 repair call -> valid proposal, no disk write
+        fake_ok = MagicMock()
+        fake_ok.provider_name = "ollama"
+        fake_ok.chat = AsyncMock(
+            side_effect=[
+                MagicMock(content=plain_py, model="qwen3", provider="ollama", usage={}),
+                MagicMock(content=good_diff, model="qwen3", provider="ollama", usage={}),
+            ]
+        )
+        app.dependency_overrides[get_llm_provider] = lambda: fake_ok
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post(
+                "/api/codex",
+                json={"message": "In test_calculator.py, change calculate_total to return price * 2.", "workspace_token": "tok"},
+            )
+            assert resp.status_code == 200
+            assert fake_ok.chat.call_count == 1
+            assert "codex_diff_proposal" in resp.json()["reply"]
+            assert calc.read_text(encoding="utf-8") == "def calculate_total(price):\n    return price\n"
+
+        # Test B & C: Failed repair stops after 1 attempt
+        fake_fail = MagicMock()
+        fake_fail.provider_name = "ollama"
+        fake_fail.chat = AsyncMock(
+            side_effect=[
+                MagicMock(content=plain_py, model="qwen3", provider="ollama", usage={}),
+                MagicMock(content=plain_py, model="qwen3", provider="ollama", usage={}),
+            ]
+        )
+        app.dependency_overrides[get_llm_provider] = lambda: fake_fail
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post(
+                "/api/codex",
+                json={"message": "Modify test_calculator.py to multiply price by 2.", "workspace_token": "tok"},
+            )
+            assert resp.status_code == 200
+            assert fake_fail.chat.call_count == 2
+            assert "**Proposal validation error:**" in resp.json()["reply"]
+
+        # Test D, E, F, G: Exclusions (new code, explanation, no-edit mention, invalid path) -> 1 call only
+        for msg in (
+            "Write a new Python function to add two numbers.",
+            "Explain how calculate_total works in test_calculator.py.",
+            "What does test_calculator.py contain?",
+            "Fix ../outside.py",
+        ):
+            fake_excl = MagicMock()
+            fake_excl.provider_name = "ollama"
+            fake_excl.chat = AsyncMock(
+                return_value=MagicMock(content=plain_py, model="qwen3", provider="ollama", usage={})
+            )
+            app.dependency_overrides[get_llm_provider] = lambda: fake_excl
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+                client = TestClient(app)
+                resp = client.post("/api/codex", json={"message": msg, "workspace_token": "tok"})
+                assert resp.status_code == 200
+                assert fake_excl.chat.call_count == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_repair_prompt_validation_edge_cases(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import get_current_user
+
+    calc = tmp_path / "test_calculator.py"
+    calc.write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
+    fake_user = MagicMock(id="u1", username="tester")
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+
+    plain_py = "```python\ndef calculate_total(price):\n    return price * 2\n```"
+    malformed_two_key = '```json\n{"original_text": "    return price * 2", "codex_diff_proposal": "    return price * 2"}\n```'
+    modified_as_orig = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"test_calculator.py","original_text":"    return price * 2","replacement_text":"    return price * 3"}]}\n```'
+    wrong_path = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"wrong.py","original_text":"    return price","replacement_text":"    return price * 2"}]}\n```'
+    nonexistent_src = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"test_calculator.py","original_text":"    return missing","replacement_text":"    return price * 2"}]}\n```'
+
+    try:
+        for bad_repair in (malformed_two_key, modified_as_orig, wrong_path, nonexistent_src):
+            fake_llm = MagicMock()
+            fake_llm.provider_name = "ollama"
+            fake_llm.chat = AsyncMock(
+                side_effect=[
+                    MagicMock(content=plain_py, model="qwen3", provider="ollama", usage={}),
+                    MagicMock(content=bad_repair, model="qwen3", provider="ollama", usage={}),
+                ]
+            )
+            app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+            with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+                client = TestClient(app)
+                resp = client.post(
+                    "/api/codex",
+                    json={"message": "Modify test_calculator.py to return price * 2.", "workspace_token": "tok"},
+                )
+                assert resp.status_code == 200
+                assert fake_llm.chat.call_count == 2
+                reply_text = resp.json()["reply"]
+                assert "**Proposal validation error:**" in reply_text or "**Source-grounding warning:**" in reply_text
+                assert calc.read_text(encoding="utf-8") == "def calculate_total(price):\n    return price\n"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_server_built_proposal_from_code_block(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.dependencies import get_llm_provider
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block, get_current_user
+
+    calc = tmp_path / "test_calculator.py"
+    calc.write_bytes(b"def calculate_total(price):\r\n    return price\r\n")
+
+    # 1. Valid single python block builds proposal without extra LLM call and leaves file untouched
+    good_py = "```python\ndef calculate_total(price):\n    return price * 2\n```"
+    built = _build_server_proposal_from_code_block(
+        "In test_calculator.py, change calculate_total to return price * 2.",
+        good_py,
+        str(tmp_path),
+    )
+    assert built is not None
+    assert "codex_diff_proposal" in built
+    assert '"start_line": 1' in built
+    assert "    return price" in built
+    assert calc.read_bytes() == b"def calculate_total(price):\r\n    return price\r\n"
+
+    # 2-9. Strict rejections: different function, syntax error, 2 blocks, missing/duplicate fn, 2 files, sensitive, oversized, identical
+    assert _build_server_proposal_from_code_block("Change calculate_total in test_calculator.py", "```python\ndef other():\n    pass\n```", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change calculate_total in test_calculator.py", "```python\ndef calculate_total(:\n```", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change calculate_total in test_calculator.py", f"{good_py}\n{good_py}", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change missing_fn in test_calculator.py", good_py, str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change calculate_total in test_calculator.py and other.py", good_py, str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change calculate_total in .env", good_py, str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change calculate_total in test_calculator.py", "```python\n" + ("x = 1\n" * 205) + "```", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change calculate_total in test_calculator.py", "```python\ndef calculate_total(price):\n    return price\n```", str(tmp_path)) is None
+
+    # Endpoint integration: 1 LLM call total (no repair call needed)
+    fake_user = MagicMock(id="u1", username="tester")
+    fake_llm = MagicMock()
+    fake_llm.provider_name = "ollama"
+    fake_llm.chat = AsyncMock(return_value=MagicMock(content=good_py, model="qwen3", provider="ollama", usage={}))
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    app.dependency_overrides[get_llm_provider] = lambda: fake_llm
+    try:
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+            resp = client.post(
+                "/api/codex",
+                json={"message": "In test_calculator.py, change calculate_total to return price * 2.", "workspace_token": "tok"},
+            )
+            assert resp.status_code == 200
+            assert fake_llm.chat.call_count == 1
+            assert "codex_diff_proposal" in resp.json()["reply"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_server_proposal_rejects_different_function_name(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+
+    (tmp_path / "calc.py").write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
+    assert _build_server_proposal_from_code_block("Change calculate_total in calc.py", "```python\ndef other_fn(price):\n    return price * 2\n```", str(tmp_path)) is None
+
+
+def test_server_proposal_rejects_unparseable_block(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+
+    (tmp_path / "calc.py").write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
+    assert _build_server_proposal_from_code_block("Change calculate_total in calc.py", "```python\ndef calculate_total(:\n```", str(tmp_path)) is None
+
+
+def test_server_proposal_rejects_two_code_blocks(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+
+    (tmp_path / "calc.py").write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
+    blk = "```python\ndef calculate_total(price):\n    return price * 2\n```"
+    assert _build_server_proposal_from_code_block("Change calculate_total in calc.py", f"{blk}\n{blk}", str(tmp_path)) is None
+
+
+def test_server_proposal_rejects_missing_or_duplicate_function(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+
+    (tmp_path / "calc.py").write_text("def f():\n    return 1\ndef f():\n    return 2\n", encoding="utf-8")
+    assert _build_server_proposal_from_code_block("Change f in calc.py", "```python\ndef f():\n    return 3\n```", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change missing_fn in calc.py", "```python\ndef missing_fn():\n    return 3\n```", str(tmp_path)) is None
+
+
+def test_server_proposal_rejects_multiple_files_and_sensitive_path(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    blk = "```python\ndef f():\n    return 2\n```"
+    assert _build_server_proposal_from_code_block("Change f in a.py and b.py", blk, str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change f in .env", blk, str(tmp_path)) is None
+
+
+def test_server_proposal_rejects_oversized_and_identical_block(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+
+    (tmp_path / "calc.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    assert _build_server_proposal_from_code_block("Change f in calc.py", "```python\n" + ("x = 1\n" * 205) + "```", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Change f in calc.py", "```python\ndef f():\n    return 1\n```", str(tmp_path)) is None
+
+
+def test_server_proposal_preserves_crlf_and_valid_json_still_works(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block, _inspect_codex_proposal_for_repair
+    from backend.app.tools.edit.safe_editor import FileChangeInput, LineRangePatch, _synthesize_patched_content
+
+    crlf_src = "def f():\r\n    return 1\r\n"
+    (tmp_path / "calc.py").write_bytes(crlf_src.encode("utf-8"))
+    built = _build_server_proposal_from_code_block("Change f in calc.py", "```python\ndef f():\n    return 2\n```", str(tmp_path))
+    assert built is not None
+    synthesized = _synthesize_patched_content(crlf_src, [LineRangePatch(start_line=1, original_text="def f():\n    return 1", replacement_text="def f():\n    return 2")])
+    assert synthesized == "def f():\r\n    return 2\r\n"
+
+    valid_json = '```codex-diff\n{"type":"codex_diff_proposal","changes":[{"path":"calc.py","start_line":1,"original_text":"def f():\\n    return 1","replacement_text":"def f():\\n    return 2"}]}\n```'
+    assert _inspect_codex_proposal_for_repair(valid_json, str(tmp_path)) == (None, None)
+    assert FileChangeInput(path="calc.py", patches=[LineRangePatch(original_text="def f():", replacement_text="def f():")]).path == "calc.py"
+
+
+def test_js_ts_server_built_proposals_and_lexer_edge_cases(tmp_path: Path) -> None:
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block, _find_js_ts_definition_span
+
+    js_src = (
+        "// comment with { } braces\r\n"
+        "function calcTotal(price: number): number {\r\n"
+        "  const s1 = 'brace } in single';\r\n"
+        "  const s2 = \"brace { in double\";\r\n"
+        "  const tpl = `nested ${`inner { } ${price}`} end`;\r\n"
+        "  const rx = /\\{foo\\/\\*bar\\*\\/\\}/g;\r\n"
+        "  /* block { } comment */\r\n"
+        "  return price;\r\n"
+        "}\r\n"
+        "const arrowFn = async (x: number) => {\r\n"
+        "  return x + 1;\r\n"
+        "};\r\n"
+        "class OrderService {\r\n"
+        "  async fetchOrder(id: string) {\r\n"
+        "    return id;\r\n"
+        "  }\r\n"
+        "}\r\n"
+    )
+    (tmp_path / "order.ts").write_bytes(js_src.encode("utf-8"))
+    (tmp_path / "comp.tsx").write_text("function App() { return <div />; }\n", encoding="utf-8")
+    (tmp_path / "page.html").write_text("<div>hi</div>\n", encoding="utf-8")
+
+    # Supported forms
+    assert _find_js_ts_definition_span(js_src, "calcTotal") == (2, 9)
+    assert _find_js_ts_definition_span(js_src, "arrowFn") == (10, 12)
+    assert _find_js_ts_definition_span(js_src, "OrderService") == (13, 17)
+    assert _find_js_ts_definition_span(js_src, "fetchOrder") == (14, 16)
+
+    built = _build_server_proposal_from_code_block(
+        "Update calcTotal in order.ts",
+        "```ts\nfunction calcTotal(price: number): number {\n  return price * 2;\n}\n```",
+        str(tmp_path),
+    )
+    assert built is not None and "codex_diff_proposal" in built and '"start_line": 2' in built
+
+    # Unsupported / deferred: expression arrow, unbalanced, duplicate, jsx/tsx, html
+    assert _find_js_ts_definition_span("const f = (x) => x + 1;", "f") is None
+    assert _find_js_ts_definition_span("function f() { return 1;", "f") is None
+    assert _find_js_ts_definition_span("function f() {}\nfunction f() {}", "f") is None
+    assert _build_server_proposal_from_code_block("Update App in comp.tsx", "```tsx\nfunction App() { return <span />; }\n```", str(tmp_path)) is None
+    assert _build_server_proposal_from_code_block("Update div in page.html", "```html\n<div>bye</div>\n```", str(tmp_path)) is None

@@ -122,6 +122,14 @@ class ProjectManager:
             return []
 
         for entry in entries:
+            if entry.is_symlink():
+                try:
+                    resolved = entry.resolve()
+                    resolved.relative_to(root)
+                except (OSError, ValueError):
+                    continue
+                if entry.is_dir():
+                    continue
             if entry.is_dir():
                 if validator.is_ignored_dir(entry.name):
                     continue
@@ -131,7 +139,7 @@ class ProjectManager:
             else:
                 try:
                     validator.resolve_safe_path(entry.relative_to(root).as_posix())
-                except PathValidationError:
+                except (PathValidationError, OSError):
                     continue
                 rel = entry.relative_to(root).as_posix()
                 nodes.append(FileNode(name=entry.name, path=rel, type="file"))
@@ -143,5 +151,6 @@ class ProjectManager:
         target = validator.resolve_safe_path(relative_path)
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"File not found: {relative_path}")
+        target = validator.validate_file(relative_path)
         content = target.read_text(encoding="utf-8", errors="replace")
         return content, target.stat().st_size

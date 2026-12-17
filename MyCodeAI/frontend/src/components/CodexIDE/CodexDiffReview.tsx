@@ -92,6 +92,7 @@ export const CodexDiffReview: React.FC<CodexDiffReviewProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [applyResult, setApplyResult] = useState<DiffApplyResponse | null>(null);
   const [rollbackResult, setRollbackResult] = useState<DiffRollbackResponse | null>(null);
+  const [confirmRollback, setConfirmRollback] = useState(false);
 
   useEffect(() => {
     if (!proposal) {
@@ -116,6 +117,7 @@ export const CodexDiffReview: React.FC<CodexDiffReviewProps> = ({
     setSelectedFilePath(proposal.files[0]?.path ?? null);
     setApplyResult(null);
     setRollbackResult(null);
+    setConfirmRollback(false);
     setActionError(null);
   }, [proposal?.proposal_id]);
 
@@ -301,18 +303,6 @@ export const CodexDiffReview: React.FC<CodexDiffReviewProps> = ({
               {applyBusy ? "Applying..." : `Apply Changes (${selectedHunkIds.length})`}
             </button>
           )}
-          {applyResult && !rollbackResult && (
-            <button
-              type="button"
-              onClick={handleRollback}
-              disabled={rollbackBusy}
-              title="Restore previous file contents from snapshot"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-100 transition-colors"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>{rollbackBusy ? "Rolling back..." : "Rollback"}</span>
-            </button>
-          )}
           {onDismiss && (
             <button
               type="button"
@@ -333,16 +323,58 @@ export const CodexDiffReview: React.FC<CodexDiffReviewProps> = ({
         </div>
       )}
       {applyResult && !rollbackResult && (
-        <div className="px-3 py-2 border-b border-emerald-900/60 bg-emerald-950/30 text-xs text-emerald-300 flex items-center justify-between gap-2">
+        <div className="px-3 py-2 border-b border-emerald-900/60 bg-emerald-950/30 text-xs text-emerald-300 flex items-center justify-between gap-2 flex-wrap">
           <span>
             Applied {applyResult.applied_hunk_ids.length} hunk(s) across{" "}
-            {applyResult.applied_files.length} file(s). Rollback restores previous file contents.
+            {applyResult.applied_files.length} file(s).
           </span>
+          <div className="flex items-center gap-2">
+            {!confirmRollback ? (
+              <button
+                type="button"
+                onClick={() => setConfirmRollback(true)}
+                disabled={rollbackBusy}
+                title="Restore previous file contents from snapshot"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium border border-amber-700/80 bg-amber-950/60 hover:bg-amber-900/60 disabled:opacity-40 text-amber-200 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Rollback</span>
+              </button>
+            ) : (
+              <>
+                <span className="text-amber-200 font-medium">Roll back these changes?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmRollback(false);
+                    void handleRollback();
+                  }}
+                  disabled={rollbackBusy}
+                  className="px-2 py-0.5 rounded text-xs font-medium bg-amber-700 hover:bg-amber-600 text-white transition-colors"
+                >
+                  {rollbackBusy ? "Rolling back..." : "Confirm Rollback"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRollback(false)}
+                  disabled={rollbackBusy}
+                  className="px-2 py-0.5 rounded text-xs border border-zinc-700 text-zinc-300 hover:text-white transition-colors"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
       {rollbackResult && (
         <div className="px-3 py-2 border-b border-sky-900/60 bg-sky-950/30 text-xs text-sky-300">
           Rolled back {rollbackResult.restored_files.length} file(s) to previous contents.
+        </div>
+      )}
+      {(applyResult || rollbackResult) && (
+        <div className="px-3 py-1.5 border-b border-zinc-800 bg-zinc-900/60 text-xs text-zinc-400">
+          This proposal has been applied/rolled back. Send the request again to get a new proposal.
         </div>
       )}
 
@@ -402,26 +434,26 @@ export const CodexDiffReview: React.FC<CodexDiffReviewProps> = ({
                             <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
-                                disabled={Boolean(applyResult)}
+                                disabled={Boolean(applyResult || rollbackResult)}
                                 onClick={() => toggleHunk(hunk.hunk_id, "keep")}
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border transition-colors ${
                                   isKept
                                     ? "border-emerald-700 bg-emerald-950/60 text-emerald-300"
                                     : "border-zinc-700 text-zinc-400 hover:text-zinc-200"
-                                }`}
+                                } ${applyResult || rollbackResult ? "opacity-50 cursor-not-allowed" : ""}`}
                               >
                                 <Check className="w-3 h-3" />
                                 <span>Keep</span>
                               </button>
                               <button
                                 type="button"
-                                disabled={Boolean(applyResult)}
+                                disabled={Boolean(applyResult || rollbackResult)}
                                 onClick={() => toggleHunk(hunk.hunk_id, "discard")}
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border transition-colors ${
                                   !isKept
                                     ? "border-rose-700 bg-rose-950/60 text-rose-300"
                                     : "border-zinc-700 text-zinc-400 hover:text-zinc-200"
-                                }`}
+                                } ${applyResult || rollbackResult ? "opacity-50 cursor-not-allowed" : ""}`}
                               >
                                 <X className="w-3 h-3" />
                                 <span>Discard</span>

@@ -236,3 +236,72 @@ def test_compensation_cleans_up_restore_temp_files_on_failure(tmp_path, monkeypa
 
     assert not list(tmp_path.glob(".mycodeai_restore_*"))
     assert not list(tmp_path.glob(".mycodeai_stage_*"))
+
+
+def test_http_codex_diff_apply_and_rollback_endpoints(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock, patch
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.api.routes.codex import get_current_user
+    from backend.app.terminal.session_manager import TerminalSessionManager
+
+    target = tmp_path / "calc.py"
+    target.write_text("def calc(x):\n    return x\n", encoding="utf-8")
+
+    user_a = MagicMock(user_id="user-a", id="user-a", username="a")
+    user_b = MagicMock(user_id="user-b", id="user-b", username="b")
+    app.dependency_overrides[get_current_user] = lambda: user_a
+
+    try:
+        with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(tmp_path)):
+            client = TestClient(app)
+
+            # 1. Propose
+            r_prop = client.post(
+                "/api/codex/diff/propose",
+                json={
+                    "workspace_token": "tok",
+                    "changes": [{"path": "calc.py", "patches": [{"start_line": 2, "original_text": "    return x", "replacement_text": "    return x * 2"}]}],
+                },
+            )
+            assert r_prop.status_code == 200
+            prop = r_prop.json()
+            pid = prop["proposal_id"]
+            hunk_id = prop["files"][0]["hunks"][0]["hunk_id"]
+
+            # 2. Apply with approved=false -> 400, file unchanged
+            r_unapproved = client.post(f"/api/codex/diff/{pid}/apply", json={"approved": False, "selected_hunk_ids": [hunk_id]})
+            assert r_unapproved.status_code == 400
+            assert target.read_text(encoding="utf-8") == "def calc(x):\n    return x\n"
+
+            # 3. Apply unknown proposal -> 400
+            assert client.post("/api/codex/diff/nonexistent/apply", json={"approved": True, "selected_hunk_ids": [hunk_id]}).status_code == 400
+
+            # 4. Apply invalid hunk id -> 400
+            assert client.post(f"/api/codex/diff/{pid}/apply", json={"approved": True, "selected_hunk_ids": ["bad::h99"]}).status_code == 400
+
+            # 5. Apply by different user -> 400, file unchanged
+            app.dependency_overrides[get_current_user] = lambda: user_b
+            assert client.post(f"/api/codex/diff/{pid}/apply", json={"approved": True, "selected_hunk_ids": [hunk_id]}).status_code == 400
+            app.dependency_overrides[get_current_user] = lambda: user_a
+
+            # 6. Apply with approved=true -> 200, exact 4 fields, file updated
+            r_apply = client.post(f"/api/codex/diff/{pid}/apply", json={"approved": True, "selected_hunk_ids": [hunk_id]})
+            assert r_apply.status_code == 200
+            body = r_apply.json()
+            assert set(body.keys()) == {"proposal_id", "snapshot_id", "applied_files", "applied_hunk_ids"}
+            assert body["applied_files"] == ["calc.py"]
+            assert body["applied_hunk_ids"] == [hunk_id]
+            assert target.read_text(encoding="utf-8") == "def calc(x):\n    return x * 2\n"
+            assert str(tmp_path) not in str(body)
+
+            # 7. Rollback -> 200, exact 2 fields, original content restored
+            snap_id = body["snapshot_id"]
+            r_rb = client.post(f"/api/codex/diff/{snap_id}/rollback")
+            assert r_rb.status_code == 200
+            rb_body = r_rb.json()
+            assert set(rb_body.keys()) == {"snapshot_id", "restored_files"}
+            assert rb_body["restored_files"] == ["calc.py"]
+            assert target.read_text(encoding="utf-8") == "def calc(x):\n    return x\n"
+    finally:
+        app.dependency_overrides.clear()

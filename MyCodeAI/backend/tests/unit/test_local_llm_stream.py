@@ -124,7 +124,7 @@ async def test_chat_stream_cancellation_closes_resources(monkeypatch: pytest.Mon
     provider = LocalLLMProvider()
     gen = provider.chat_stream([ChatMessage(role="user", content="Hi")])
     first = await gen.__anext__()
-    assert first == "onetwo"
+    assert first == "one"
     await gen.aclose()
     assert mock_resp.closed and mock_client.closed
 
@@ -141,7 +141,7 @@ async def test_chat_stream_think_tag_filtering(monkeypatch: pytest.MonkeyPatch) 
         # 4. Multiple think blocks + partial tag-like text
         (["A < B ", "<think>skip</think>", " and C"], "A < B and C"),
         # 5. Incomplete think block at stream end does not leak
-        (["Visible ", "<think>unclosed"], "Visible"),
+        (["Visible ", "<think>unclosed"], "Visible "),
     ]
     provider = LocalLLMProvider()
     for raw_deltas, expected in cases:
@@ -151,3 +151,43 @@ async def test_chat_stream_think_tag_filtering(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _MockAsyncClient(mock_resp))
         out = "".join([c async for c in provider.chat_stream([ChatMessage(role="user", content="Hi")])])
         assert out == expected
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_yields_first_chunk_before_stream_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    allow_second = asyncio.Event()
+
+    class _IncrementalStreamResponse:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def __aenter__(self) -> "_IncrementalStreamResponse":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            self.closed = True
+
+        def raise_for_status(self) -> None:
+            return None
+
+        async def aiter_lines(self):
+            yield json.dumps({"message": {"content": "first "}, "done": False})
+            await allow_second.wait()
+            yield json.dumps({"message": {"content": "second"}, "done": True})
+
+    mock_resp = _IncrementalStreamResponse()
+    mock_client = _MockAsyncClient(mock_resp)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: mock_client)
+
+    provider = LocalLLMProvider()
+    gen = provider.chat_stream([ChatMessage(role="user", content="Hi")])
+
+    first = await asyncio.wait_for(gen.__anext__(), timeout=1.0)
+    assert first == "first "
+
+    allow_second.set()
+    rest = [c async for c in gen]
+    assert "".join(rest) == "second"
+    assert mock_resp.closed and mock_client.closed

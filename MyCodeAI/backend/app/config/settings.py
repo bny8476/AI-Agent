@@ -5,11 +5,17 @@ from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env."""
 
     model_config = SettingsConfigDict(
-        env_file=str(Path(__file__).resolve().parents[3] / ".env"),
+        env_file=(
+            str(PROJECT_ROOT / "backend" / ".env"),
+            str(PROJECT_ROOT / ".env"),
+        ),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -50,6 +56,7 @@ class Settings(BaseSettings):
 
     # Workspace security settings
     approved_workspace_roots: str = ""
+    workspace_root: str = ""
     max_file_size_bytes: int = 5 * 1024 * 1024
     max_scan_depth: int = 12
 
@@ -72,9 +79,10 @@ class Settings(BaseSettings):
 
     @property
     def approved_root_list(self) -> List[Path]:
+        raw = self.approved_workspace_roots.strip() or self.workspace_root.strip()
         return [
             Path(p.strip()).resolve()
-            for p in self.approved_workspace_roots.split(",")
+            for p in raw.split(",")
             if p.strip()
         ]
     database_url: str = ""

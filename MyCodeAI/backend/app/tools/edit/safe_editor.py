@@ -3,9 +3,9 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
-from typing import List
+from typing import Any, Dict, List, Optional, Tuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from backend.app.projects.manager import ProjectManager
 from backend.app.security.path_validator import PathValidationError, PathValidator
@@ -15,10 +15,65 @@ class StaleFileError(Exception):
     """Raised when the target file changed since the proposal was created."""
 
 
+# Centralized targeted-patch limits (MAX_PATCH_TOTAL_CHARS counts both original_text and replacement_text)
+MAX_PATCH_FILES_PER_PROPOSAL = 5
+MAX_PATCH_OPS_PER_FILE = 5
+MAX_PATCH_ORIGINAL_CHARS = 2000
+MAX_PATCH_REPLACEMENT_CHARS = 2000
+MAX_PATCH_TOTAL_CHARS = 8000
+
+
+class LineRangePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_line: Optional[int] = None
+    original_text: str
+    replacement_text: str
+
+    @field_validator("start_line", mode="before")
+    @classmethod
+    def _validate_start_line(cls, v: Any) -> Optional[int]:
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            raise ValueError("start_line must be a positive integer.")
+        return v
+
+    @field_validator("original_text")
+    @classmethod
+    def _validate_original_text(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("original_text must not be empty or whitespace-only.")
+        if len(v) > MAX_PATCH_ORIGINAL_CHARS:
+            raise ValueError(f"original_text exceeds {MAX_PATCH_ORIGINAL_CHARS} chars.")
+        return v
+
+    @field_validator("replacement_text")
+    @classmethod
+    def _validate_replacement_text(cls, v: str) -> str:
+        if len(v) > MAX_PATCH_REPLACEMENT_CHARS:
+            raise ValueError(f"replacement_text exceeds {MAX_PATCH_REPLACEMENT_CHARS} chars.")
+        return v
+
+
 class FileChangeInput(BaseModel):
     path: str
-    proposed_content: str
+    proposed_content: Optional[str] = None
+    patches: Optional[List[LineRangePatch]] = None
     summary: str = ""
+
+    @model_validator(mode="after")
+    def _validate_edit_mode(self) -> "FileChangeInput":
+        has_full = self.proposed_content is not None
+        has_patches = self.patches is not None
+        if has_full == has_patches:
+            raise ValueError("Provide exactly one of 'proposed_content' or 'patches'.")
+        if has_patches:
+            if not self.patches:
+                raise ValueError("patches must contain at least one operation.")
+            if len(self.patches) > MAX_PATCH_OPS_PER_FILE:
+                raise ValueError(f"At most {MAX_PATCH_OPS_PER_FILE} patch operations per file are allowed.")
+        return self
 
 
 class FileChangeProposal(BaseModel):
@@ -195,6 +250,62 @@ class DiffProposalError(Exception):
     """Raised when diff proposal, approval, or rollback fails."""
 
 
+def _synthesize_patched_content(original_content: str, patches: List[LineRangePatch]) -> str:
+    """Resolve line-range patches against original_content in memory without altering untouched lines."""
+    orig_lines = original_content.splitlines(keepends=True)
+    orig_bodies = [ln.rstrip("\r\n") for ln in orig_lines]
+
+    resolved: List[Tuple[int, int, List[str]]] = []
+    for p in patches:
+        p_orig_lines = p.original_text.splitlines()
+        if not p_orig_lines:
+            raise DiffProposalError("Patch original_text must contain at least one line.")
+        span = len(p_orig_lines)
+
+        if p.start_line is not None:
+            idx = p.start_line - 1
+            if idx < 0 or idx + span > len(orig_bodies) or orig_bodies[idx : idx + span] != p_orig_lines:
+                raise DiffProposalError(f"Patch original_text did not match at start_line {p.start_line}.")
+            match_idx = idx
+        else:
+            matches = [
+                i for i in range(0, len(orig_bodies) - span + 1)
+                if orig_bodies[i : i + span] == p_orig_lines
+            ]
+            if not matches:
+                raise DiffProposalError("Patch original_text not found in target file.")
+            if len(matches) > 1:
+                raise DiffProposalError("Patch original_text matched multiple locations; specify start_line.")
+            match_idx = matches[0]
+
+        # Preserve line terminator style of the target region
+        region_eol = "\r\n" if any(orig_lines[i].endswith("\r\n") for i in range(match_idx, match_idx + span)) else "\n"
+        if p.replacement_text == "":
+            rep_lines: List[str] = []
+        else:
+            rep_bodies = p.replacement_text.splitlines()
+            last_had_eol = orig_lines[match_idx + span - 1].endswith(("\n", "\r\n"))
+            rep_lines = [
+                b + (region_eol if (j < len(rep_bodies) - 1 or last_had_eol) else "")
+                for j, b in enumerate(rep_bodies)
+            ]
+        resolved.append((match_idx, match_idx + span, rep_lines))
+
+    resolved.sort(key=lambda item: (item[0], item[1]))
+    for i in range(1, len(resolved)):
+        if resolved[i - 1][1] > resolved[i][0]:
+            raise DiffProposalError("Overlapping or duplicate patch ranges are not allowed.")
+
+    out_parts: List[str] = []
+    cursor = 0
+    for start_idx, end_idx, rep_lines in resolved:
+        out_parts.extend(orig_lines[cursor:start_idx])
+        out_parts.extend(rep_lines)
+        cursor = end_idx
+    out_parts.extend(orig_lines[cursor:])
+    return "".join(out_parts)
+
+
 class HunkDiffManager:
     """Thread-safe manager for reviewable hunk-level proposals and rollback snapshots."""
 
@@ -222,6 +333,16 @@ class HunkDiffManager:
     ) -> DiffProposalRecord:
         if not changes:
             raise DiffProposalError("At least one file change is required.")
+        patch_files = [c for c in changes if c.patches is not None]
+        if len(patch_files) > MAX_PATCH_FILES_PER_PROPOSAL:
+            raise DiffProposalError(f"At most {MAX_PATCH_FILES_PER_PROPOSAL} patched files per proposal are allowed.")
+        total_patch_chars = sum(
+            len(p.original_text) + len(p.replacement_text)
+            for c in patch_files
+            for p in (c.patches or [])
+        )
+        if total_patch_chars > MAX_PATCH_TOTAL_CHARS:
+            raise DiffProposalError(f"Total patch characters exceed {MAX_PATCH_TOTAL_CHARS}.")
         validator = PathValidator(workspace_root)
         file_diffs: List[FileDiffProposal] = []
         total_add = 0
@@ -232,8 +353,13 @@ class HunkDiffManager:
                 raise DiffProposalError(f"Sensitive file cannot be modified: {change.path}")
             target = validator.validate_file(change.path)
             original_text = target.read_text(encoding="utf-8") if target.exists() else ""
+            proposed_content_str = (
+                _synthesize_patched_content(original_text, change.patches)
+                if change.patches is not None
+                else (change.proposed_content or "")
+            )
             orig_lines = original_text.splitlines(keepends=True)
-            prop_lines = change.proposed_content.splitlines(keepends=True)
+            prop_lines = proposed_content_str.splitlines(keepends=True)
             diff_lines = list(
                 difflib.unified_diff(
                     orig_lines,
@@ -282,7 +408,7 @@ class HunkDiffManager:
                 FileDiffProposal(
                     path=change.path,
                     original_hash=_sha256_text(original_text),
-                    proposed_hash=_sha256_text(change.proposed_content),
+                    proposed_hash=_sha256_text(proposed_content_str),
                     unified_diff="\n".join(diff_lines),
                     hunks=hunks,
                     additions=f_add,

@@ -4,9 +4,30 @@ from typing import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "mycodeai.db"
-DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-DATABASE_URL = f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+from backend.app.config.settings import PROJECT_ROOT, get_settings
+
+DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "mycodeai.db"
+
+
+def resolve_database_url(configured_url: str = "") -> str:
+    """Resolve and validate the configured SQLite database URL."""
+    raw = (configured_url or "").strip()
+    if not raw:
+        DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+    if not raw.startswith("sqlite:///"):
+        raise ValueError("Unsupported DATABASE_URL scheme; only sqlite:/// is supported.")
+    db_part = raw[len("sqlite:///"):]
+    if db_part == ":memory:":
+        return raw
+    db_path = Path(db_part)
+    if not db_path.is_absolute():
+        db_path = PROJECT_ROOT / db_path
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{db_path.as_posix()}"
+
+
+DATABASE_URL = resolve_database_url(get_settings().database_url)
 
 engine = create_engine(
     DATABASE_URL,

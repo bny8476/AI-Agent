@@ -284,9 +284,16 @@ async function extractErrorDetail(res: Response, fallback: string): Promise<stri
   return `${fallback} (${res.status})`;
 }
 
+export interface LineRangePatch {
+  start_line?: number;
+  original_text: string;
+  replacement_text: string;
+}
+
 export interface FileChangeInput {
   path: string;
-  proposed_content: string;
+  proposed_content?: string;
+  patches?: LineRangePatch[];
   summary?: string;
 }
 

@@ -1246,8 +1246,12 @@ export function CodexWorkspace({
                 loading={diffLoading}
                 error={diffError}
                 onDismiss={onDismissDiff}
-                onApplied={onDiffApplied}
-                onRolledBack={onDiffRolledBack}
+                onApplied={(res) => {
+                  onDiffApplied?.(res);
+                }}
+                onRolledBack={(res) => {
+                  onDiffRolledBack?.(res);
+                }}
               />
             )}
 

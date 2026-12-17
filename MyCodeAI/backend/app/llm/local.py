@@ -202,7 +202,7 @@ class LocalLLMProvider(LLMProvider):
         payload = self._build_chat_payload(messages, stream=True, **kwargs)
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         completed = False
-        raw_parts: List[str] = []
+        think_filter = _ThinkStreamFilter()
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -226,12 +226,14 @@ class LocalLLMProvider(LLMProvider):
                         if isinstance(message, dict):
                             delta = message.get("content")
                             if isinstance(delta, str) and delta:
-                                raw_parts.append(delta)
+                                filtered = think_filter.feed(delta)
+                                if filtered:
+                                    yield filtered
                         if chunk.get("done") is True:
                             completed = True
-                            clean = _extract_final_answer("".join(raw_parts))
-                            if clean:
-                                yield clean
+                            tail = think_filter.flush()
+                            if tail:
+                                yield tail
                             break
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError("Request to local Ollama server timed out.") from exc
