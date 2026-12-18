@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     app_name: str = "MyCodeAI"
     app_env: str = "development"
     log_level: str = "INFO"
-    backend_host: str = "0.0.0.0"
+    backend_host: str = "127.0.0.1"
+    allowed_hosts: str = "localhost,127.0.0.1,[::1]"
     backend_port: int = 8000
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
@@ -92,15 +93,20 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
     allow_registration: bool = False
+    allow_insecure_dev_jwt: bool = False
 
     def effective_jwt_secret(self) -> str:
         if self.jwt_secret and len(self.jwt_secret) >= 32:
             return self.jwt_secret
-        if self.app_env.lower() == "production":
-            raise RuntimeError(
-                "JWT_SECRET must be set to a strong secret (>= 32 chars) in production."
-            )
-        return self.jwt_secret or "dev-only-insecure-jwt-secret-change-me-32chars"
+        if self.allow_insecure_dev_jwt:
+            return self.jwt_secret or "dev-only-insecure-jwt-secret-change-me-32chars"
+        raise RuntimeError(
+            "JWT_SECRET must be set to a strong secret (>= 32 chars)."
+        )
+
+    @property
+    def allowed_host_list(self) -> List[str]:
+        return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
 
     @property
     def cors_origin_list(self) -> List[str]:

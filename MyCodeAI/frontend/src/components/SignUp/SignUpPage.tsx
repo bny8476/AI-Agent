@@ -1,4 +1,5 @@
 import { FormEvent, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { setupAccount } from "../../services/auth";
 import "../SignIn/SignInPage.css";
 
@@ -10,6 +11,7 @@ interface SignUpPageProps {
 export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,8 +19,10 @@ export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
     e.preventDefault();
     if (loading) return;
     const username = email.trim();
-    if (!username || password.length < 8) {
-      setError("Username/email and a password of at least 8 characters are required.");
+    const hasNumber = /\d/.test(password);
+    const hasSymbol = /[^A-Za-z0-9\s]/.test(password);
+    if (!username || password.length < 6 || !hasNumber || !hasSymbol) {
+      setError("Password must be at least 6 characters and include a number and a symbol.");
       return;
     }
     setLoading(true);
@@ -86,15 +90,24 @@ export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
                 required
               />
             </div>
-            <div className="signup-input-wrap">
+            <div className="signup-input-wrap relative">
               <input
-                type="password"
-                placeholder="Password (min 8 characters)"
+                type={showPassword ? "text" : "password"}
+                placeholder="Password (min 6 chars, number & symbol)"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                minLength={8}
+                minLength={6}
+                className="w-full pr-10"
                 required
               />
+              <button
+                type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#9ca3af] hover:text-white transition-colors cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+              </button>
             </div>
             <button type="submit" className="signup-continue-btn" disabled={loading}>
               {loading ? "Creating account..." : "Continue"}

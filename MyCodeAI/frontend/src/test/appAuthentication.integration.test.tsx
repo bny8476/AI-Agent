@@ -84,9 +84,9 @@ describe("App.tsx authentication flow and lazy-loading integration", () => {
     // 2. Switch to SignUpPage (lazy-loaded)
     await user.click(screen.getByRole("button", { name: /sign up/i }));
     const emailInput = await screen.findByPlaceholderText("Enter your username or email");
-    const passInput = screen.getByPlaceholderText("Password (min 8 characters)");
+    const passInput = screen.getByPlaceholderText("Password (min 6 chars, number & symbol)");
     await user.type(emailInput, "alice@example.com");
-    await user.type(passInput, "password123");
+    await user.type(passInput, "pass123!");
     await user.click(screen.getByRole("button", { name: /continue/i }));
 
     // 3. VerifyEmailPage (lazy-loaded)

@@ -2,6 +2,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import os
+os.environ.setdefault("ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver")
+
 import backend.app.database.connection as db_conn
 from backend.app.auth.security import create_access_token, hash_password
 from backend.app.config.settings import get_settings

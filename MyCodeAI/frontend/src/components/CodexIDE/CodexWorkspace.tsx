@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useWorkspaceSession } from "../../hooks/useWorkspaceSession";
 import {
   DiffApplyResponse,
   DiffProposalRecord,
@@ -9,11 +10,9 @@ import { CodexDiffReview } from "./CodexDiffReview";
 import { CodexCommandApproval } from "./CodexCommandApproval";
 import {
   CommandApprovalRecord,
-  WorkspaceExpiredError,
   closeTerminalSession,
   createTerminalSession,
   getTerminalOutput,
-  handleWorkspaceStatusCheck,
   openWorkspaceInExplorer,
   pickWorkspaceFolder,
   runTerminalCommand,
@@ -249,54 +248,14 @@ export function CodexWorkspace({
   const [attachments, setAttachments] = useState<CodexAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const attachInputRef = useRef<HTMLInputElement | null>(null);
-  const [activeWorkspaceToken, setActiveWorkspaceToken] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem("mycodeai_codex_ws_token");
-    } catch {
-      return null;
-    }
-  });
-  const [activeWorkspaceName, setActiveWorkspaceName] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem("mycodeai_codex_ws_name");
-    } catch {
-      return null;
-    }
-  });
-  const [wsError, setWsError] = useState<string | null>(null);
-  const activeWorkspaceTokenRef = useRef<string | null>(activeWorkspaceToken);
-  activeWorkspaceTokenRef.current = activeWorkspaceToken;
-
-  useEffect(() => {
-    const token = activeWorkspaceToken;
-    if (!token) return;
-    let cancelled = false;
-    void handleWorkspaceStatusCheck(
-      token,
-      () => activeWorkspaceTokenRef.current,
-      "mycodeai_codex_ws_token",
-      (message) => {
-        if (cancelled) return;
-        try {
-          sessionStorage.removeItem("mycodeai_codex_ws_name");
-        } catch {
-          // ignore storage errors
-        }
-        setActiveWorkspaceToken(null);
-        setActiveWorkspaceName(null);
-        setWsError(message);
-      },
-      sessionStorage
-    ).catch((err) => {
-      if (cancelled) return;
-      if (err instanceof WorkspaceExpiredError) return;
-      if (activeWorkspaceTokenRef.current !== token) return;
-      setWsError(err instanceof Error ? err.message : "Unable to verify workspace session.");
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const {
+    activeWorkspaceToken,
+    setActiveWorkspaceToken,
+    activeWorkspaceName,
+    setActiveWorkspaceName,
+    wsError,
+    setWsError,
+  } = useWorkspaceSession();
 
   useEffect(() => {
     if (chatError && chatError.toLowerCase().includes("workspace session not found or expired")) {

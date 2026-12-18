@@ -3,6 +3,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.app.api.routes.chat import router as chat_router
 from backend.app.api.routes.codex import router as codex_router
@@ -41,6 +42,11 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version="0.1.0",
         description="MyCodeAI — Codebase-Aware AI Coding Agent (Phase 1)",
+    )
+
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=settings.allowed_host_list,
     )
 
     app.add_middleware(

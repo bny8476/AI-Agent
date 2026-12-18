@@ -360,7 +360,6 @@ export default function App() {
       // Ignore storage errors
     }
   }, [activeChatId]);
-  const [upgradeNotice, setUpgradeNotice] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectMenuIdx, setProjectMenuIdx] = useState<number | null>(null);
@@ -1428,11 +1427,6 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
       {isAuthenticated && (
         <div className="mt-auto w-full shrink-0 pt-2 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-col gap-1.5">
-          {upgradeNotice && (
-            <div className="rounded-lg border border-black/10 dark:border-white/15 bg-white dark:bg-[#18181b] px-2.5 py-2 text-[11.5px] text-[#0d0d0d] dark:text-white/85">
-              Agentra Pro unlocks unlimited agents &amp; priority access.
-            </div>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -1448,23 +1442,6 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           >
             <Settings className="size-4 shrink-0" />
             <span>Settings</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setUpgradeNotice((prev) => !prev)}
-            className="bg-[#010101] hover:bg-[#1a1a1a] transition-colors flex w-full gap-[8px] items-center justify-center px-[12px] py-[8px] rounded-[9999px] shrink-0 cursor-pointer"
-            data-node-id="2001:33038"
-            data-name="_Container"
-          >
-            <div className="relative shrink-0 size-[21px]" data-node-id="2001:33047">
-              <img alt="" className="block size-full" src={ASSETS.crown} />
-            </div>
-            <span
-              className="font-['Manrope:Medium'] font-medium text-[14px] text-white leading-normal whitespace-nowrap"
-              data-node-id="2001:33040"
-            >
-              Upgrade plan
-            </span>
           </button>
         </div>
       )}
@@ -2144,11 +2121,6 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             </div>
           </div>
 
-          {upgradeNotice && (
-            <div className="self-end mr-[7px] mt-[4px] bg-[#0d0d0d] text-white text-[12px] font-['Manrope:Medium'] px-[12px] py-[6px] rounded-[12px] shadow-md">
-              Agentra Pro unlocks priority access.
-            </div>
-          )}
         </header>
         )}
 
