@@ -1,4 +1,4 @@
-# MyCodeAI / Agentra
+Agentra
 
 Local-first AI coding and chat workspace built with React, TypeScript, Vite, FastAPI, SQLite, ChromaDB, and Ollama.
 
