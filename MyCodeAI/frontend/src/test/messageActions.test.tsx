@@ -64,4 +64,16 @@ describe("MessageActions", () => {
     expect(onCopy).not.toHaveBeenCalled();
     expect(onRegenerate).not.toHaveBeenCalled();
   });
+
+  it("does not throw when optional callbacks are omitted", async () => {
+    const user = userEvent.setup();
+    render(<AssistantActionBar />);
+
+    await user.click(screen.getByTitle("Good response"));
+    await user.click(screen.getByTitle("Bad response"));
+    await user.click(screen.getByTitle("Copy"));
+    await user.click(screen.getByTitle("Share"));
+    await user.click(screen.getByTitle("Regenerate"));
+    await user.click(screen.getByTitle("More"));
+  });
 });

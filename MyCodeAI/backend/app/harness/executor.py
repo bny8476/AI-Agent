@@ -285,6 +285,13 @@ class ToolExecutor:
         else:
             retrieved_context = web_search_context or rag_context
 
+        if (request.rag_mode != "off" or request.web_search) and not (retrieved_context or "").strip():
+            retrieved_context = (
+                "No matching local documents or web search results were found. "
+                "If you do not know the answer with certainty, state that the requested "
+                "information was not found in the available sources rather than guessing."
+            )
+
         return (
             retrieved_context,
             sources,

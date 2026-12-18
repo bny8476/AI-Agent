@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useChatTurn } from "./hooks/useChatTurn";
+import { useAuthFlow } from "./hooks/useAuthFlow";
 import { parseCodexDiffBlocks } from "./lib/codexDiffParser";
 import { AssistantActionBar } from "./components/Chat/MessageActions";
 import {
@@ -50,7 +52,7 @@ import type { CodexMessage } from "./components/CodexIDE/CodexWorkspace";
 const CodexWorkspace = lazy(() =>
   import("./components/CodexIDE/CodexWorkspace").then((m) => ({ default: m.CodexWorkspace }))
 );
-import { fetchAuthStatus, logout as logoutAccount } from "./services/auth";
+import { logout as logoutAccount } from "./services/auth";
 import ProfileDropdown, {
   Avatar,
   AvatarImage,
@@ -77,8 +79,6 @@ import {
   FileChangeProposal,
   runCodexTests,
   sendChatMessage,
-  sendChatMessageStream,
-  StreamMetaEvent,
   TestDiscoveryResult,
   TestRunResult,
 } from "./services/api";
@@ -87,23 +87,41 @@ import {
   LiquidMultimodalInput,
   LiquidInputErrorBoundary,
 } from "./components/wensity/liquid-multimodal-input";
-import {
-  DocumentArtifact,
-  DocumentPreview,
-} from "./components/DocumentPreview/DocumentPreview";
-import { BusinessSetupPage } from "./components/BusinessSetup/BusinessSetupPage";
+import type { DocumentArtifact } from "./components/DocumentPreview/DocumentPreview";
+const DocumentPreview = lazy(() =>
+  import("./components/DocumentPreview/DocumentPreview").then((m) => ({ default: m.DocumentPreview }))
+);
+const BusinessSetupPage = lazy(() =>
+  import("./components/BusinessSetup/BusinessSetupPage").then((m) => ({ default: m.BusinessSetupPage }))
+);
 import { GridReveal } from "./components/ImageGen/GridReveal";
-import { ImageViewerModal } from "./components/ImageGen/ImageViewerModal";
-import { OtpVerifyPage } from "./components/OtpVerify/OtpVerifyPage";
-import { ProjectDetailsPage } from "./components/ProjectDetails/ProjectDetailsPage";
-import { SearchModal } from "./components/SearchModal/SearchModal";
+const ImageViewerModal = lazy(() =>
+  import("./components/ImageGen/ImageViewerModal").then((m) => ({ default: m.ImageViewerModal }))
+);
+const OtpVerifyPage = lazy(() =>
+  import("./components/OtpVerify/OtpVerifyPage").then((m) => ({ default: m.OtpVerifyPage }))
+);
+const ProjectDetailsPage = lazy(() =>
+  import("./components/ProjectDetails/ProjectDetailsPage").then((m) => ({ default: m.ProjectDetailsPage }))
+);
+const SearchModal = lazy(() =>
+  import("./components/SearchModal/SearchModal").then((m) => ({ default: m.SearchModal }))
+);
 const SettingsPage = lazy(() =>
   import("./components/Settings/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
-import { SignInPage } from "./components/SignIn/SignInPage";
-import { SignUpPage } from "./components/SignUp/SignUpPage";
-import { ToolsPage } from "./components/Tools/ToolsPage";
-import { VerifyEmailPage } from "./components/VerifyEmail/VerifyEmailPage";
+const SignInPage = lazy(() =>
+  import("./components/SignIn/SignInPage").then((m) => ({ default: m.SignInPage }))
+);
+const SignUpPage = lazy(() =>
+  import("./components/SignUp/SignUpPage").then((m) => ({ default: m.SignUpPage }))
+);
+const ToolsPage = lazy(() =>
+  import("./components/Tools/ToolsPage").then((m) => ({ default: m.ToolsPage }))
+);
+const VerifyEmailPage = lazy(() =>
+  import("./components/VerifyEmail/VerifyEmailPage").then((m) => ({ default: m.VerifyEmailPage }))
+);
 
 interface Message {
   id: string;
@@ -200,122 +218,6 @@ export default function App() {
     abortControllerRef.current = null;
     setChatStatus("idle");
   }
-
-  async function runChatTurn(params: {
-    convId: string | null;
-    prompt: string;
-    history: Array<{ role: "user" | "assistant"; content: string }>;
-    model?: string;
-    webSearch?: boolean;
-  }) {
-    const requestId = ++activeRequestIdRef.current;
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    setChatError(null);
-    setChatStatus("sending");
-    const assistantId = `assistant-${Date.now() + 1}`;
-    let addedAssistant = false;
-    let fullReply = "";
-    let streamMeta: StreamMetaEvent = {};
-    let finalModel = params.model || "Qwen3-0.6B";
-
-    try {
-      await sendChatMessageStream(
-        {
-          message: params.prompt,
-          history: params.history,
-          rag_mode: ragMode,
-          rag_document_id:
-            ragMode === "documents" || ragMode === "all" ? ragDocumentId : null,
-          project_id:
-            ragMode === "code" || ragMode === "all" ? ragProjectId : null,
-          web_search: Boolean(params.webSearch),
-        },
-        {
-          onMeta: (meta) => {
-            if (activeRequestIdRef.current !== requestId) return;
-            streamMeta = meta;
-            if (meta.model) finalModel = meta.model;
-          },
-          onDelta: (delta) => {
-            if (activeRequestIdRef.current !== requestId) return;
-            fullReply += delta;
-            if (!addedAssistant) {
-              addedAssistant = true;
-              setChatStatus("receiving");
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: assistantId,
-                  role: "assistant",
-                  content: fullReply,
-                  model: finalModel,
-                  sources: streamMeta.web_search_used ? streamMeta.sources : undefined,
-                  webSearchError: streamMeta.web_search_error ?? undefined,
-                  ragUsed: streamMeta.rag_used,
-                  ragError: streamMeta.rag_error ?? undefined,
-                  createdAt: new Date().toISOString(),
-                },
-              ]);
-            } else {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, content: fullReply } : m))
-              );
-            }
-          },
-          onDone: (info) => {
-            if (info.model) finalModel = info.model;
-          },
-        },
-        controller.signal
-      );
-
-      if (activeRequestIdRef.current !== requestId) return;
-
-      if (params.convId && fullReply) {
-        const saved = await saveConversationMessage(params.convId, {
-          role: "assistant",
-          content: fullReply,
-          model: finalModel,
-          sources:
-            streamMeta.sources && streamMeta.sources.length > 0
-              ? streamMeta.sources
-              : undefined,
-          rag_used: Boolean(streamMeta.rag_used),
-          web_search_used: Boolean(params.webSearch),
-          rag_mode: ragMode !== "off" ? ragMode : undefined,
-        });
-        if (activeRequestIdRef.current === requestId) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId
-                ? { ...m, id: saved.message_id, createdAt: saved.created_at }
-                : m
-            )
-          );
-        }
-      }
-    } catch (err) {
-      if (addedAssistant) {
-        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
-      }
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
-      }
-      if (activeRequestIdRef.current === requestId) {
-        setChatError(
-          err instanceof Error ? err.message : "Failed to generate response"
-        );
-      }
-    } finally {
-      if (activeRequestIdRef.current === requestId) {
-        abortControllerRef.current = null;
-        setChatStatus("idle");
-      }
-    }
-  }
   const [inputValue, setInputValue] = useState("");
   const [isEditingPrompt, setIsEditingPrompt] = useState(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
@@ -325,10 +227,15 @@ export default function App() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [authState, setAuthState] = useState<"loading" | "authenticated" | "unauthenticated">(
-    "loading"
-  );
-  const isAuthenticated = authState === "authenticated";
+  const {
+    authState,
+    setAuthState,
+    isAuthenticated,
+    authView,
+    setAuthView,
+    pendingEmail,
+    setPendingEmail,
+  } = useAuthFlow();
   const [chatConversations, setChatConversations] = useState<ConversationRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(() => {
     try {
@@ -465,21 +372,7 @@ export default function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [projectIdByName, setProjectIdByName] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    let active = true;
-    fetchAuthStatus()
-      .then((res) => {
-        if (!active) return;
-        setAuthState(res.authenticated ? "authenticated" : "unauthenticated");
-      })
-      .catch(() => {
-        if (!active) return;
-        setAuthState("unauthenticated");
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -540,8 +433,7 @@ export default function App() {
   };
 
   const [promoDismissed, setPromoDismissed] = useState(false);
-  const [authView, setAuthView] = useState<"none" | "signin" | "signup" | "verify" | "otp" | "setup">("none");
-  const [pendingEmail, setPendingEmail] = useState("");
+
   const [appMode, setAppMode] = useState<"chat" | "codex">(() => {
     try {
       const saved = localStorage.getItem("mycodeai_app_mode");
@@ -630,6 +522,17 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [appMode, chatStatus, searchOpen, shortcutsHelpOpen]);
   const [chatError, setChatError] = useState<string | null>(null);
+
+  const { runChatTurn } = useChatTurn<Message>({
+    activeRequestIdRef,
+    abortControllerRef,
+    ragMode,
+    ragDocumentId,
+    ragProjectId,
+    setChatError,
+    setChatStatus,
+    setMessages,
+  });
   const [testDiscovery, setTestDiscovery] = useState<TestDiscoveryResult | null>(null);
   const [testRunResult, setTestRunResult] = useState<TestRunResult | null>(null);
   const [testRunning, setTestRunning] = useState(false);
@@ -1576,68 +1479,86 @@ setSelectedProjectId(projectIdByName[project] ?? null);
     );
   }
 
+  const authFallback = (
+    <div className="flex h-screen items-center justify-center text-sm text-[#737373]">
+      Loading...
+    </div>
+  );
+
   if (authState === "unauthenticated" && authView === "none") {
     return (
-      <SignInPage
-        onSignIn={() => {
-          setAuthState("authenticated");
-          setAuthView("none");
-        }}
-        onSwitchToSignUp={() => setAuthView("signup")}
-      />
+      <Suspense fallback={authFallback}>
+        <SignInPage
+          onSignIn={() => {
+            setAuthState("authenticated");
+            setAuthView("none");
+          }}
+          onSwitchToSignUp={() => setAuthView("signup")}
+        />
+      </Suspense>
     );
   }
 
   if (authView === "signin") {
     return (
-      <SignInPage
-        onSignIn={() => {
-          setAuthState("authenticated");
-          setAuthView("none");
-        }}
-        onSwitchToSignUp={() => setAuthView("signup")}
-      />
+      <Suspense fallback={authFallback}>
+        <SignInPage
+          onSignIn={() => {
+            setAuthState("authenticated");
+            setAuthView("none");
+          }}
+          onSwitchToSignUp={() => setAuthView("signup")}
+        />
+      </Suspense>
     );
   }
   if (authView === "signup") {
     return (
-      <SignUpPage
-        onSignUp={(u) => {
-          setPendingEmail(u.name);
-          setAuthView("verify");
-        }}
-        onSwitchToSignIn={() => setAuthView("signin")}
-      />
+      <Suspense fallback={authFallback}>
+        <SignUpPage
+          onSignUp={(u) => {
+            setPendingEmail(u.name);
+            setAuthView("verify");
+          }}
+          onSwitchToSignIn={() => setAuthView("signin")}
+        />
+      </Suspense>
     );
   }
   if (authView === "verify") {
     return (
-      <VerifyEmailPage
-        email={pendingEmail}
-        onVerified={() => setAuthView("otp")}
-        onBack={() => setAuthView("signup")}
-      />
+      <Suspense fallback={authFallback}>
+        <VerifyEmailPage
+          email={pendingEmail}
+          onVerified={() => setAuthView("otp")}
+          onBack={() => setAuthView("signup")}
+        />
+      </Suspense>
     );
   }
   if (authView === "otp") {
     return (
-      <OtpVerifyPage
-        email={pendingEmail}
-        onVerified={() => setAuthView("setup")}
-        onBackToSignIn={() => setAuthView("signin")}
-      />
+      <Suspense fallback={authFallback}>
+        <OtpVerifyPage
+          email={pendingEmail}
+          onVerified={() => setAuthView("setup")}
+          onBackToSignIn={() => setAuthView("signin")}
+        />
+      </Suspense>
     );
   }
   if (authView === "setup") {
     return (
-      <BusinessSetupPage
-        email={pendingEmail}
-        onComplete={() => {
-          setAuthState("authenticated");
-          setAuthView("none");
-        }}
-        onBackToSignIn={() => setAuthView("signin")}
-      />
+      <Suspense fallback={null}>
+        <BusinessSetupPage
+          email={pendingEmail}
+          onComplete={() => {
+            setAuthState("authenticated");
+            setAuthView("none");
+          }}
+          onBackToSignIn={() => setAuthView("signin")}
+        />
+      </Suspense>
     );
   }
 
@@ -2240,11 +2161,14 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           </div>
         ) : activeNav === "tools" ? (
           <div className="relative z-10 w-full flex-1 overflow-hidden flex">
-            <ToolsPage />
+            <Suspense fallback={null}>
+              <ToolsPage />
+            </Suspense>
           </div>
         ) : selectedProjectName ? (
           <div className="relative z-10 w-full flex-1 overflow-hidden flex">
-            <ProjectDetailsPage
+            <Suspense fallback={null}>
+              <ProjectDetailsPage
               projectName={selectedProjectName}
               onBack={() => setSelectedProjectName(null)}
               onStartConversation={(val, model) => {
@@ -2261,6 +2185,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 ]);
               }}
             />
+            </Suspense>
           </div>
         ) : (
         <div
@@ -2415,8 +2340,41 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
                         {/* Action Bar */}
                         <AssistantActionBar
+                          disabled={chatStatus === "sending" || chatStatus === "receiving"}
+                          onFeedback={async (type) => {
+                            if (!activeChatId || msg.id.startsWith("assistant-")) return;
+                            const next = type === "good" ? "up" : "down";
+                            await updateMessageFeedback(activeChatId, msg.id, next);
+                            setMessages((prev) =>
+                              prev.map((m) => (m.id === msg.id ? { ...m, rating: next } : m))
+                            );
+                          }}
                           onCopy={() => navigator.clipboard?.writeText(msg.content || "")}
                           onShare={() => navigator.clipboard?.writeText(window.location.href)}
+                          onRegenerate={() => {
+                            if (chatStatus === "sending" || chatStatus === "receiving") return;
+                            const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                            if (msgIdx === -1) return;
+                            let userIdx = -1;
+                            for (let j = msgIdx - 1; j >= 0; j--) {
+                              if (messages[j].role === "user") {
+                                userIdx = j;
+                                break;
+                              }
+                            }
+                            if (userIdx === -1) return;
+                            const targetPrompt = messages[userIdx].content;
+                            const priorHistory = messages
+                              .slice(0, userIdx)
+                              .map((m) => ({ role: m.role, content: m.content }));
+                            setMessages((prev) => prev.slice(0, userIdx + 1));
+                            void runChatTurn({
+                              convId: activeChatId,
+                              prompt: targetPrompt,
+                              history: priorHistory,
+                              model: msg.model,
+                            });
+                          }}
                         />
                       </div>
                     ) : (
@@ -2931,18 +2889,20 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
               {activeDocument && (
                 <div className="flex-1 min-w-0 h-full">
-                  <DocumentPreview
-                    doc={activeDocument}
-                    isExpanded={isDocExpanded}
-                    onToggleExpand={() => setIsDocExpanded((v) => !v)}
-                    onClose={() => {
-                      setActiveDocument(null);
-                      setIsDocExpanded(false);
-                    }}
-                    onAskToEdit={(selected) =>
-                      setInputValue(`Edit this section: "${selected}"`)
-                    }
-                  />
+                  <Suspense fallback={null}>
+                    <DocumentPreview
+                      doc={activeDocument}
+                      isExpanded={isDocExpanded}
+                      onToggleExpand={() => setIsDocExpanded((v) => !v)}
+                      onClose={() => {
+                        setActiveDocument(null);
+                        setIsDocExpanded(false);
+                      }}
+                      onAskToEdit={(selected) =>
+                        setInputValue(`Edit this section: "${selected}"`)
+                      }
+                    />
+                  </Suspense>
                 </div>
               )}
             </div>
@@ -3241,31 +3201,37 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
         {/* Disclaimer (hidden on Settings, Tools, Project Details, or split-screen Document Preview) */}
       </main>
-      <SearchModal
-        isOpen={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        onSelect={handleSelectRecent}
-        recentItems={recentItems}
-        projects={projects}
-      />
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <SearchModal
+            isOpen={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            onSelect={handleSelectRecent}
+            recentItems={recentItems}
+            projects={projects}
+          />
+        </Suspense>
+      )}
 
       {viewerImage && (
-        <ImageViewerModal
-          src={viewerImage}
-          onClose={() => setViewerImage(null)}
-          onApplyEdit={(instruction) => {
-            setMessages((prev) => [
-              ...prev,
-              { id: `user-${Date.now()}`, role: "user", content: instruction },
-              {
-                id: `assistant-${Date.now() + 1}`,
-                role: "assistant",
-                content: `Updated image (${instruction})`,
-                imageSrc: viewerImage,
-              },
-            ]);
-          }}
-        />
+        <Suspense fallback={null}>
+          <ImageViewerModal
+            src={viewerImage}
+            onClose={() => setViewerImage(null)}
+            onApplyEdit={(instruction) => {
+              setMessages((prev) => [
+                ...prev,
+                { id: `user-${Date.now()}`, role: "user", content: instruction },
+                {
+                  id: `assistant-${Date.now() + 1}`,
+                  role: "assistant",
+                  content: `Updated image (${instruction})`,
+                  imageSrc: viewerImage,
+                },
+              ]);
+            }}
+          />
+        </Suspense>
       )}
 
       {createProjectOpen && (

@@ -13,4 +13,27 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          const normalized = id.replace(/\\/g, "/");
+          if (
+            normalized.includes("/node_modules/react/") ||
+            normalized.includes("/node_modules/react-dom/") ||
+            normalized.includes("/node_modules/scheduler/")
+          ) {
+            return "vendor-react";
+          }
+          if (normalized.includes("/node_modules/framer-motion/")) {
+            return "vendor-motion";
+          }
+          if (normalized.includes("/node_modules/@base-ui/react/")) {
+            return "vendor-base-ui";
+          }
+        },
+      },
+    },
+  },
 });

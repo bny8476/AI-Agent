@@ -348,6 +348,62 @@ def test_history_ordering_deduplication_and_rag_off_no_context(chat_rag_env):
     assert "<untrusted_context>" in user_and_assistant[2]
     assert user_and_assistant[3] == "Current question"
 
+INSUFFICIENT_MSG = (
+    "No matching local documents or web search results were found. "
+    "If you do not know the answer with certainty, state that the requested "
+    "information was not found in the available sources rather than guessing."
+)
+
+
+def test_insufficient_context_grounding_instruction(chat_rag_env, monkeypatch):
+    client: TestClient = chat_rag_env["client"]
+    retrieval = chat_rag_env["retrieval"]
+    llm: CapturingLLMProvider = chat_rag_env["llm"]
+
+    # 1. RAG off and Web Search disabled -> instruction absent
+    r1 = client.post("/api/chat", json={"message": "Hi", "mode": "chat", "rag_mode": "off", "web_search": False})
+    assert r1.status_code == 200
+    assert all(INSUFFICIENT_MSG not in m.content for m in llm.last_messages)
+
+    # 2. RAG enabled with empty results -> instruction present once
+    retrieval.retrieve_documents = AsyncMock(return_value=[])
+    r2 = client.post("/api/chat", json={"message": "Hi", "mode": "chat", "rag_mode": "documents", "web_search": False})
+    assert r2.status_code == 200
+    joined2 = "\n".join(m.content for m in llm.last_messages)
+    assert joined2.count(INSUFFICIENT_MSG) == 1
+
+    # 3. Web Search enabled with empty results -> instruction present once
+    from backend.app.services import web_search as ws_mod
+    monkeypatch.setattr(ws_mod.WebSearchService, "search", AsyncMock(return_value=[]))
+    r3 = client.post("/api/chat", json={"message": "Hi", "mode": "chat", "rag_mode": "off", "web_search": True})
+    assert r3.status_code == 200
+    joined3 = "\n".join(m.content for m in llm.last_messages)
+    assert joined3.count(INSUFFICIENT_MSG) == 1
+
+    # 4. Web Search empty/fails while RAG succeeds -> instruction absent
+    retrieval.retrieve_documents = AsyncMock(
+        return_value=[
+            RetrievedChunk(
+                id="user-a:doc-1:v1:0",
+                text="verified fact",
+                metadata={"filename": "a.txt", "chunk_index": 0},
+                distance=0.1,
+                source_type="document",
+            )
+        ]
+    )
+    r4 = client.post("/api/chat", json={"message": "Hi", "mode": "chat", "rag_mode": "documents", "web_search": True})
+    assert r4.status_code == 200
+    assert all(INSUFFICIENT_MSG not in m.content for m in llm.last_messages)
+
+    # 5. Both sources fail/empty -> instruction present once
+    from backend.app.rag.retrieval import RetrievalError
+    retrieval.retrieve_documents = AsyncMock(side_effect=RetrievalError("rag down"))
+    r5 = client.post("/api/chat", json={"message": "Hi", "mode": "chat", "rag_mode": "documents", "web_search": True})
+    assert r5.status_code == 200
+    joined5 = "\n".join(m.content for m in llm.last_messages)
+    assert joined5.count(INSUFFICIENT_MSG) == 1
+
     from backend.app.config.settings import Settings
     assert Settings().rag_max_context_chars == 4000
 

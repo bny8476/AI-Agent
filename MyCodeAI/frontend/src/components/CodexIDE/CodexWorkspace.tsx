@@ -9,10 +9,11 @@ import { CodexDiffReview } from "./CodexDiffReview";
 import { CodexCommandApproval } from "./CodexCommandApproval";
 import {
   CommandApprovalRecord,
-  checkWorkspaceStatus,
+  WorkspaceExpiredError,
   closeTerminalSession,
   createTerminalSession,
   getTerminalOutput,
+  handleWorkspaceStatusCheck,
   openWorkspaceInExplorer,
   pickWorkspaceFolder,
   runTerminalCommand,
@@ -263,15 +264,34 @@ export function CodexWorkspace({
     }
   });
   const [wsError, setWsError] = useState<string | null>(null);
+  const activeWorkspaceTokenRef = useRef<string | null>(activeWorkspaceToken);
+  activeWorkspaceTokenRef.current = activeWorkspaceToken;
 
   useEffect(() => {
-    if (!activeWorkspaceToken) return;
+    const token = activeWorkspaceToken;
+    if (!token) return;
     let cancelled = false;
-    void checkWorkspaceStatus(activeWorkspaceToken).catch(() => {
+    void handleWorkspaceStatusCheck(
+      token,
+      () => activeWorkspaceTokenRef.current,
+      "mycodeai_codex_ws_token",
+      (message) => {
+        if (cancelled) return;
+        try {
+          sessionStorage.removeItem("mycodeai_codex_ws_name");
+        } catch {
+          // ignore storage errors
+        }
+        setActiveWorkspaceToken(null);
+        setActiveWorkspaceName(null);
+        setWsError(message);
+      },
+      sessionStorage
+    ).catch((err) => {
       if (cancelled) return;
-      setActiveWorkspaceToken(null);
-      setActiveWorkspaceName(null);
-      setWsError("Previous workspace session expired or was reset. Click Projects (+) to reopen your folder.");
+      if (err instanceof WorkspaceExpiredError) return;
+      if (activeWorkspaceTokenRef.current !== token) return;
+      setWsError(err instanceof Error ? err.message : "Unable to verify workspace session.");
     });
     return () => {
       cancelled = true;

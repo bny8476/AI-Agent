@@ -87,14 +87,19 @@ export async function handleWorkspaceStatusCheck(
   workspaceToken: string,
   getActiveToken: () => string | null,
   storageKey: string,
-  onExpired: (message: string) => void
+  onExpired: (message: string) => void,
+  storage: Pick<Storage, "removeItem"> = localStorage
 ): Promise<boolean> {
   try {
     await checkWorkspaceStatus(workspaceToken);
     return true;
   } catch (err) {
     if (err instanceof WorkspaceExpiredError && getActiveToken() === workspaceToken) {
-      localStorage.removeItem(storageKey);
+      try {
+        storage.removeItem(storageKey);
+      } catch {
+        // ignore storage errors
+      }
       onExpired(err.message);
       return false;
     }
