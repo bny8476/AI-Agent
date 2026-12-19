@@ -2,7 +2,7 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import get_current_user
@@ -32,6 +32,21 @@ class UserOut(BaseModel):
     username: str
     email: Optional[str] = None
     role: str
+
+
+class ProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Username cannot be empty or whitespace.")
+        if len(cleaned) > 128:
+            raise ValueError("Username must be at most 128 characters.")
+        return cleaned
 
 
 class AuthResponse(BaseModel):
@@ -180,6 +195,34 @@ def logout(response: Response) -> dict:
 
 @router.get("/me", response_model=UserOut)
 def me(current_user: User = Depends(get_current_user)) -> UserOut:
+    return UserOut(
+        user_id=current_user.user_id,
+        username=current_user.username,
+        email=current_user.email,
+        role=current_user.role,
+    )
+
+
+@router.patch("/me", response_model=UserOut)
+def update_me(
+    payload: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserOut:
+    conflict = (
+        db.query(User)
+        .filter(User.username == payload.username, User.user_id != current_user.user_id)
+        .first()
+    )
+    if conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username is already taken",
+        )
+    current_user.username = payload.username
+    db.add(current_user)
+    db.commit()
+    db.refresh(current_user)
     return UserOut(
         user_id=current_user.user_id,
         username=current_user.username,

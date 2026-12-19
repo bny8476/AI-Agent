@@ -156,3 +156,27 @@
     z-index: 35;
   }
 }
+
+@media (min-width: 821px) {
+  .chat-sidebar.chat-sidebar-compact {
+    width: 68px;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .chat-sidebar.chat-sidebar-compact .chat-sidebar-brand > span:not(.signin-orb),
+  .chat-sidebar.chat-sidebar-compact .chat-sidebar-section {
+    display: none;
+  }
+
+  .chat-sidebar.chat-sidebar-compact .chat-sidebar-nav button {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .chat-sidebar.chat-sidebar-compact .chat-sidebar-nav button > span:not(:first-child),
+  .chat-sidebar.chat-sidebar-hide-labels:not(.chat-sidebar-compact) .chat-sidebar-nav button > span:not(:first-child) {
+    display: none;
+  }
+}

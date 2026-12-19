@@ -60,11 +60,44 @@ export async function listConversations(): Promise<ConversationRecord[]> {
   return res.json() as Promise<ConversationRecord[]>;
 }
 
+export const SAVE_CHAT_HISTORY_KEY = "myai-save-chat-history";
+
+export function isSaveChatHistoryEnabled(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    return localStorage.getItem(SAVE_CHAT_HISTORY_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function makeLocalId(prefix: string): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}${rand}`;
+}
+
 export async function createConversation(payload: {
   title?: string;
   mode?: "chat" | "codex";
   project_id?: string | null;
 }): Promise<ConversationRecord> {
+  if (!isSaveChatHistoryEnabled()) {
+    const now = new Date().toISOString();
+    return {
+      conversation_id: makeLocalId("local-"),
+      user_id: "local",
+      title: payload.title || "New Chat",
+      mode: payload.mode || "chat",
+      project_id: payload.project_id ?? null,
+      archived: false,
+      pinned: false,
+      created_at: now,
+      updated_at: now,
+    };
+  }
   const res = await fetch(`${API_BASE}/conversations`, {
     method: "POST",
     credentials: "include",
@@ -79,6 +112,20 @@ export async function updateConversation(
   conversationId: string,
   payload: { title?: string; archived?: boolean; pinned?: boolean }
 ): Promise<ConversationRecord> {
+  if (conversationId.startsWith("local-")) {
+    const now = new Date().toISOString();
+    return {
+      conversation_id: conversationId,
+      user_id: "local",
+      title: payload.title || "New Chat",
+      mode: "chat",
+      project_id: null,
+      archived: Boolean(payload.archived),
+      pinned: Boolean(payload.pinned),
+      created_at: now,
+      updated_at: now,
+    };
+  }
   const res = await fetch(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
     method: "PATCH",
     credentials: "include",
@@ -126,6 +173,20 @@ export async function saveConversationMessage(
     rag_mode?: string;
   }
 ): Promise<PersistedMessage> {
+  if (!isSaveChatHistoryEnabled() || conversationId.startsWith("local-")) {
+    return {
+      message_id: makeLocalId("local-msg-"),
+      conversation_id: conversationId,
+      role: payload.role,
+      content: payload.content,
+      model: payload.model ?? null,
+      sources: payload.sources,
+      rag_used: payload.rag_used,
+      web_search_used: payload.web_search_used,
+      rag_mode: payload.rag_mode ?? null,
+      created_at: new Date().toISOString(),
+    };
+  }
   const res = await fetch(
     `${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`,
     {

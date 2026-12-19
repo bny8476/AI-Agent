@@ -1,6 +1,7 @@
 import { Dispatch, MutableRefObject, SetStateAction, useCallback } from "react";
 import { sendChatMessageStream, StreamMetaEvent } from "../services/api";
-import { saveConversationMessage } from "../services/conversations";
+import { notifyResponseReady } from "../utils/responseNotification";
+import { isSaveChatHistoryEnabled, saveConversationMessage } from "../services/conversations";
 
 export interface ChatTurnParams {
   convId: string | null;
@@ -33,6 +34,7 @@ export function useChatTurn<TMessage extends { id: string; role: string; content
 }: UseChatTurnOptions<TMessage>) {
   const runChatTurn = useCallback(
     async (params: ChatTurnParams) => {
+      const shouldPersistTurn = isSaveChatHistoryEnabled();
       const requestId = ++activeRequestIdRef.current;
       abortControllerRef.current?.abort();
       const controller = new AbortController();
@@ -99,7 +101,11 @@ export function useChatTurn<TMessage extends { id: string; role: string; content
 
         if (activeRequestIdRef.current !== requestId) return;
 
-        if (params.convId && fullReply) {
+        if (fullReply) {
+          notifyResponseReady();
+        }
+
+        if (shouldPersistTurn && params.convId && fullReply) {
           const saved = await saveConversationMessage(params.convId, {
             role: "assistant",
             content: fullReply,

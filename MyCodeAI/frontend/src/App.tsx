@@ -235,6 +235,8 @@ export default function App() {
     setAuthView,
     pendingEmail,
     setPendingEmail,
+    authUserName,
+    setAuthUserName,
   } = useAuthFlow();
   const [chatConversations, setChatConversations] = useState<ConversationRecord[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(() => {
@@ -361,6 +363,26 @@ export default function App() {
     }
   }, [activeChatId]);
   const [showSettings, setShowSettings] = useState(false);
+  const [showTimestamps, setShowTimestamps] = useState(() => {
+    const raw = localStorage.getItem("myai-show-timestamps");
+    return raw === "false" ? false : true;
+  });
+  const [reduceMotion, setReduceMotion] = useState(() => {
+    const raw = localStorage.getItem("myai-reduce-motion");
+    return raw === "true";
+  });
+  const [compactSidebar, setCompactSidebar] = useState(() => {
+    const raw = localStorage.getItem("myai-compact-sidebar");
+    return raw === "true";
+  });
+  const [showSidebarLabels, setShowSidebarLabels] = useState(() => {
+    const raw = localStorage.getItem("myai-show-sidebar-labels");
+    return raw === "false" ? false : true;
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-reduce-motion", String(reduceMotion));
+  }, [reduceMotion]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectMenuIdx, setProjectMenuIdx] = useState<number | null>(null);
   const [editingProjectIdx, setEditingProjectIdx] = useState<number | null>(null);
@@ -2128,7 +2150,19 @@ setSelectedProjectId(projectIdByName[project] ?? null);
         {showSettings ? (
           <div className="relative z-10 w-full flex-1 overflow-hidden flex">
             <Suspense fallback={null}>
-              <SettingsPage userName="George Aziz" onClose={() => setShowSettings(false)} />
+              <SettingsPage
+          userName={authUserName}
+          onUserNameChange={setAuthUserName}
+          showTimestamps={showTimestamps}
+          onShowTimestampsChange={setShowTimestamps}
+          reduceMotion={reduceMotion}
+          onReduceMotionChange={setReduceMotion}
+          compactSidebar={compactSidebar}
+          onCompactSidebarChange={setCompactSidebar}
+          showSidebarLabels={showSidebarLabels}
+          onShowSidebarLabelsChange={setShowSidebarLabels}
+          onClose={() => setShowSettings(false)}
+        />
             </Suspense>
           </div>
         ) : activeNav === "tools" ? (
@@ -2416,7 +2450,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                                 });
                               }}
                             />
-                              {formatMessageTime(msg.createdAt) && (
+                              {showTimestamps && formatMessageTime(msg.createdAt) && (
                                 <span className="text-[11px] tabular-nums text-[#9ca3af] dark:text-white/40 select-none pt-1">
                                   {formatMessageTime(msg.createdAt)}
                                 </span>
@@ -2426,7 +2460,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
 
                         {msg.role === "user" && (
                           <div className="flex items-center justify-end gap-2 pr-1">
-                            {formatMessageTime(msg.createdAt) && (
+                            {showTimestamps && formatMessageTime(msg.createdAt) && (
                               <span className="text-[11px] tabular-nums text-[#9ca3af] dark:text-white/40 select-none">
                                 {formatMessageTime(msg.createdAt)}
                               </span>
@@ -2960,29 +2994,6 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           {/* Chat Input Box (hidden here when split-screen document preview is open, since it's inside the left panel) */}
           {!activeDocument && (
             <div className="shrink-0 w-full flex flex-col items-center gap-2">
-              {messages.length === 0 && (
-                <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl px-2">
-                  {[
-                    "Explain how async/await works in Python",
-                    "Write a Python function to check if a string is a palindrome",
-                    "Help me debug a TypeScript type error",
-                    "Summarize the key concepts of REST vs GraphQL",
-                  ].map((starter) => (
-                    <button
-                      key={starter}
-                      type="button"
-                      disabled={chatStatus === "sending" || chatStatus === "receiving"}
-                      onClick={() => {
-                        if (chatStatus === "sending" || chatStatus === "receiving") return;
-                        setInputValue(starter);
-                      }}
-                      className="rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.04] px-3 py-1.5 text-[12.5px] font-medium text-[#374151] dark:text-[#d4d4d8] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[#0d0d0d] dark:hover:text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-left"
-                    >
-                      {starter}
-                    </button>
-                  ))}
-                </div>
-              )}
               {editingMessageId && (
                 <div className="w-full max-w-3xl mb-1.5 flex items-center justify-between px-3 py-1 rounded-lg bg-black/5 dark:bg-white/5 text-[12px] text-[#6b7280] dark:text-white/65">
                   <span>Editing message</span>
@@ -3223,7 +3234,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                 type="button"
                 aria-label="Close"
                 onClick={() => setCreateProjectOpen(false)}
-                className="text-[#8a8a8a] hover:text-[#0d0d0d] cursor-pointer text-sm"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-transparent text-[#6b7280] hover:bg-black/[0.06] hover:text-[#0d0d0d] dark:text-[#d4d4d8] dark:hover:bg-white/[0.1] dark:hover:text-white transition-colors cursor-pointer text-sm leading-none"
               >
                 ✕
               </button>

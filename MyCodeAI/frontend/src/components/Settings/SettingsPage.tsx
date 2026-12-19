@@ -1,49 +1,158 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { LiquidToggle } from "../ui/LiquidToggle";
 import { Bell, CreditCard, KeyRound, Palette, Settings, Shield } from "lucide-react";
 import "./SettingsPage.css";
 import { ThemeSelector } from "./ThemeSelector";
+import { SUPPORTED_LANGUAGES, SupportedLanguage } from "../../i18n/languages";
+import { useTranslation } from "../../i18n/useTranslation";
 
 interface SettingsPageProps {
   userName: string;
+  onUserNameChange?: (name: string) => void;
+  showTimestamps?: boolean;
+  onShowTimestampsChange?: (val: boolean) => void;
+  reduceMotion?: boolean;
+  onReduceMotionChange?: (val: boolean) => void;
+  compactSidebar?: boolean;
+  onCompactSidebarChange?: (val: boolean) => void;
+  showSidebarLabels?: boolean;
+  onShowSidebarLabelsChange?: (val: boolean) => void;
   onClose: () => void;
 }
 
-const SETTINGS_TABS = [
-  { id: "general", label: "General", icon: <Settings size={16} /> },
-  { id: "appearance", label: "Appearance", icon: <Palette size={16} /> },
-  { id: "notifications", label: "Notifications", icon: <Bell size={16} /> },
-  { id: "privacy", label: "Privacy & Security", icon: <Shield size={16} /> },
-  { id: "api", label: "API Keys", icon: <KeyRound size={16} /> },
-  { id: "billing", label: "Billing & Plans", icon: <CreditCard size={16} /> },
-];
+function readBoolPref(key: string, defaultValue: boolean): boolean {
+  try {
+    if (typeof localStorage === "undefined") return defaultValue;
+    const raw = localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    return defaultValue;
+  } catch {
+    return defaultValue;
+  }
+}
 
-export function SettingsPage({ userName, onClose }: SettingsPageProps) {
+function writeBoolPref(key: string, value: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, String(value));
+    }
+  } catch {
+    // Ignore storage errors so in-memory UI state remains responsive
+  }
+}
+
+export function SettingsPage({
+  userName,
+  onUserNameChange,
+  showTimestamps: showTimestampsProp,
+  onShowTimestampsChange,
+  reduceMotion: reduceMotionProp,
+  onReduceMotionChange,
+  compactSidebar: compactSidebarProp,
+  onCompactSidebarChange,
+  showSidebarLabels: showSidebarLabelsProp,
+  onShowSidebarLabelsChange,
+  onClose,
+}: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState("general");
+  const [displayName, setDisplayName] = useState(userName);
+
+  useEffect(() => {
+    setDisplayName(userName);
+  }, [userName]);
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [editName, setEditName] = useState(userName);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [defaultModel, setDefaultModel] = useState("Qwen3-0.6B");
-  const [systemLang, setSystemLang] = useState(
-    () => localStorage.getItem("myai-language") || "English"
-  );
+  const { language: systemLang, setLanguage: setSystemLang, t } = useTranslation();
+  const settingsTabs = [
+    { id: "general", label: t("settings.tab.general"), icon: <Settings size={16} /> },
+    { id: "appearance", label: t("settings.tab.appearance"), icon: <Palette size={16} /> },
+    { id: "notifications", label: t("settings.tab.notifications"), icon: <Bell size={16} /> },
+    { id: "privacy", label: t("settings.tab.privacy"), icon: <Shield size={16} /> },
+    { id: "api", label: t("settings.tab.api"), icon: <KeyRound size={16} /> },
+    { id: "billing", label: t("settings.tab.billing"), icon: <CreditCard size={16} /> },
+  ];
   const [streaming, setStreaming] = useState(true);
   const [followUps, setFollowUps] = useState(true);
-  const [saveHistory, setSaveHistory] = useState(true);
+  const [saveHistory, setSaveHistory] = useState(() =>
+    readBoolPref("myai-save-chat-history", true)
+  );
   const [citations, setCitations] = useState(false);
   const [fontSize, setFontSize] = useState<"Small" | "Default" | "Large" | "Extra Large">("Default");
-  const [compactSidebar, setCompactSidebar] = useState(false);
-  const [showSidebarLabels, setShowSidebarLabels] = useState(true);
-  const [showTimestamps, setShowTimestamps] = useState(true);
-  const [reduceMotion, setReduceMotion] = useState(false);
-  const [emailComplete, setEmailComplete] = useState(true);
-  const [weeklyDigest, setWeeklyDigest] = useState(true);
-  const [productUpdates, setProductUpdates] = useState(true);
-  const [agentUpdates, setAgentUpdates] = useState(true);
-  const [connectorActivity, setConnectorActivity] = useState(false);
-  const [quietHoursEnabled, setQuietHoursEnabled] = useState(false);
-  const [googleLinked, setGoogleLinked] = useState(true);
-  const [githubLinked, setGithubLinked] = useState(false);
-  const [appleLinked, setAppleLinked] = useState(false);
-  const [improveAi, setImproveAi] = useState(true);
-  const [shareAnalytics, setShareAnalytics] = useState(false);
+  const [compactSidebarState, setCompactSidebarState] = useState(() => {
+    const raw = localStorage.getItem("myai-compact-sidebar");
+    return raw === "true";
+  });
+  const compactSidebar = compactSidebarProp ?? compactSidebarState;
+
+  const handleCompactSidebarChange = (next: boolean) => {
+    setCompactSidebarState(next);
+    writeBoolPref("myai-compact-sidebar", next);
+    onCompactSidebarChange?.(next);
+  };
+  const [showSidebarLabelsState, setShowSidebarLabelsState] = useState(() => {
+    const raw = localStorage.getItem("myai-show-sidebar-labels");
+    return raw === "false" ? false : true;
+  });
+  const showSidebarLabels = showSidebarLabelsProp ?? showSidebarLabelsState;
+
+  const handleShowSidebarLabelsChange = (next: boolean) => {
+    setShowSidebarLabelsState(next);
+    writeBoolPref("myai-show-sidebar-labels", next);
+    onShowSidebarLabelsChange?.(next);
+  };
+  const [showTimestampsState, setShowTimestampsState] = useState(() => {
+    const raw = localStorage.getItem("myai-show-timestamps");
+    return raw === "false" ? false : true;
+  });
+  const [reduceMotionState, setReduceMotionState] = useState(() => {
+    const raw = localStorage.getItem("myai-reduce-motion");
+    return raw === "true";
+  });
+
+  const showTimestamps = showTimestampsProp ?? showTimestampsState;
+  const reduceMotion = reduceMotionProp ?? reduceMotionState;
+
+  const handleShowTimestampsChange = (next: boolean) => {
+    setShowTimestampsState(next);
+    writeBoolPref("myai-show-timestamps", next);
+    onShowTimestampsChange?.(next);
+  };
+
+  const handleReduceMotionChange = (next: boolean) => {
+    setReduceMotionState(next);
+    writeBoolPref("myai-reduce-motion", next);
+    document.documentElement.setAttribute("data-reduce-motion", String(next));
+    onReduceMotionChange?.(next);
+  };
+  const [emailComplete, setEmailComplete] = useState(() =>
+    readBoolPref("myai-notify-email-complete", true)
+  );
+  const [weeklyDigest, setWeeklyDigest] = useState(() =>
+    readBoolPref("myai-notify-weekly-digest", true)
+  );
+  const [productUpdates, setProductUpdates] = useState(() =>
+    readBoolPref("myai-notify-product-updates", true)
+  );
+  const [agentUpdates, setAgentUpdates] = useState(() =>
+    readBoolPref("myai-notify-agent-updates", true)
+  );
+  const [connectorActivity, setConnectorActivity] = useState(() =>
+    readBoolPref("myai-notify-connector-activity", false)
+  );
+  const [quietHoursEnabled, setQuietHoursEnabled] = useState(() =>
+    readBoolPref("myai-notify-quiet-hours", false)
+  );
+  const [notifyStatusNote, setNotifyStatusNote] = useState<string | null>(null);
+  const [improveAi, setImproveAi] = useState(() =>
+    readBoolPref("myai-privacy-improve-ai", true)
+  );
+  const [shareAnalytics, setShareAnalytics] = useState(() =>
+    readBoolPref("myai-privacy-share-analytics", false)
+  );
   const [apiKeys, setApiKeys] = useState([
     { id: "1", name: "Production API Key", masked: "sk-ag •••• 3kF9", lastUsed: "2 hours ago", status: "Active" },
     { id: "2", name: "Development Key", masked: "sk-ag •••• xN2m", lastUsed: "3 days ago", status: "Active" },
@@ -113,13 +222,13 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
     <div className="settings-layout">
       <aside className="settings-nav">
         <div className="settings-nav-header">
-          <span>Settings</span>
-          <button type="button" className="settings-close-btn" onClick={onClose}>
+          <span>{t("settings.title")}</span>
+          <button type="button" aria-label="Close" className="settings-close-btn" onClick={onClose}>
             ✕
           </button>
         </div>
         <div className="settings-nav-list">
-          {SETTINGS_TABS.map((tab) => (
+          {settingsTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -137,11 +246,11 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
         {activeTab === "appearance" ? (
           <div className="appearance-wrap">
             <section className="settings-section">
-              <h2>Appearance</h2>
-              <p className="settings-desc">Customise how Agentra looks and feels.</p>
+              <h2>{t("settings.appearance.title")}</h2>
+              <p className="settings-desc">{t("settings.appearance.desc")}</p>
 
               <div className="appearance-block">
-                <div className="settings-row-title">Theme</div>
+                <div className="settings-row-title">{t("settings.appearance.theme")}</div>
                 <div className="settings-row-sub" style={{ marginBottom: "0.85rem" }}>
                   Choose your preferred colour theme.
                 </div>
@@ -149,7 +258,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
               </div>
 
               <div className="appearance-block">
-                <div className="settings-row-title">Font Size</div>
+                <div className="settings-row-title">{t("settings.appearance.fontSize")}</div>
                 <div className="settings-row-sub" style={{ marginBottom: "0.75rem" }}>
                   Adjust the text size across the interface.
                 </div>
@@ -175,22 +284,30 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
               <div className="settings-rows">
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Compact Sidebar</div>
+                    <div className="settings-row-title">{t("settings.appearance.compactSidebar")}</div>
                     <div className="settings-row-sub">
                       Reduce sidebar width for more content space.
                     </div>
                   </div>
-                  <LiquidToggle checked={compactSidebar} onChange={setCompactSidebar} />
+                  <LiquidToggle
+                ariaLabel={t("settings.appearance.compactSidebar")}
+                checked={compactSidebar}
+                onChange={handleCompactSidebarChange}
+              />
                 </div>
 
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Show Sidebar Labels</div>
+                    <div className="settings-row-title">{t("settings.appearance.showSidebarLabels")}</div>
                     <div className="settings-row-sub">
                       Display text labels alongside navigation icons.
                     </div>
                   </div>
-                  <LiquidToggle checked={showSidebarLabels} onChange={setShowSidebarLabels} />
+                  <LiquidToggle
+                ariaLabel={t("settings.appearance.showSidebarLabels")}
+                checked={showSidebarLabels}
+                onChange={handleShowSidebarLabelsChange}
+              />
                 </div>
               </div>
             </section>
@@ -200,20 +317,28 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
               <div className="settings-rows">
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Show Timestamps</div>
-                    <div className="settings-row-sub">Display time on each message.</div>
+                    <div className="settings-row-title">{t("settings.appearance.showTimestamps")}</div>
+                    <div className="settings-row-sub">{t("settings.appearance.showTimestampsDesc")}</div>
                   </div>
-                  <LiquidToggle checked={showTimestamps} onChange={setShowTimestamps} />
+                  <LiquidToggle
+                ariaLabel={t("settings.appearance.showTimestamps")}
+                checked={showTimestamps}
+                onChange={handleShowTimestampsChange}
+              />
                 </div>
 
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Reduce Motion</div>
+                    <div className="settings-row-title">{t("settings.appearance.reduceMotion")}</div>
                     <div className="settings-row-sub">
-                      Minimise animations across the interface.
+                      {t("settings.appearance.reduceMotionDesc")}
                     </div>
                   </div>
-                  <LiquidToggle checked={reduceMotion} onChange={setReduceMotion} />
+                  <LiquidToggle
+                ariaLabel={t("settings.appearance.reduceMotion")}
+                checked={reduceMotion}
+                onChange={handleReduceMotionChange}
+              />
                 </div>
               </div>
             </section>
@@ -221,8 +346,8 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
         ) : activeTab === "notifications" ? (
           <div className="appearance-wrap">
             <section className="settings-section">
-              <h2>Notifications</h2>
-              <p className="settings-desc">Control when and how Agentra notifies you.</p>
+              <h2>{t("settings.notifications.title")}</h2>
+              <p className="settings-desc">{t("settings.notifications.desc")}</p>
             </section>
 
             <section className="settings-section">
@@ -230,32 +355,82 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
               <div className="settings-rows">
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">AI Response Complete</div>
+                    <div className="settings-row-title">{t("settings.notifications.emailComplete")}</div>
                     <div className="settings-row-sub">
                       Get notified when a long-running task finishes.
                     </div>
                   </div>
-                  <LiquidToggle checked={emailComplete} onChange={setEmailComplete} />
+                  <LiquidToggle
+                    ariaLabel={t("settings.notifications.emailComplete")}
+                    checked={emailComplete}
+                    onChange={(next) => {
+                      setEmailComplete(next);
+                      writeBoolPref("myai-notify-email-complete", next);
+                      if (!next) {
+                        setNotifyStatusNote(null);
+                        return;
+                      }
+                      if (typeof Notification === "undefined") {
+                        setNotifyStatusNote(t("settings.notifications.unsupported"));
+                        return;
+                      }
+                      if (Notification.permission === "denied") {
+                        setNotifyStatusNote(t("settings.notifications.blocked"));
+                        return;
+                      }
+                      if (Notification.permission === "default") {
+                        setNotifyStatusNote(null);
+                        try {
+                          Promise.resolve(Notification.requestPermission()).catch(() => {
+                            setNotifyStatusNote(t("settings.notifications.permError"));
+                          });
+                        } catch {
+                          setNotifyStatusNote(t("settings.notifications.permError"));
+                        }
+                        return;
+                      }
+                      setNotifyStatusNote(null);
+                    }}
+                  />
                 </div>
+                {notifyStatusNote && (
+                  <div role="status" className="text-xs text-[#9ca3af] mt-1">
+                    {notifyStatusNote}
+                  </div>
+                )}
 
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Weekly Digest</div>
+                    <div className="settings-row-title">{t("settings.notifications.weeklyDigest")}</div>
                     <div className="settings-row-sub">
                       A summary of your activity and usage each week.
                     </div>
                   </div>
-                  <LiquidToggle checked={weeklyDigest} onChange={setWeeklyDigest} />
+                  <LiquidToggle
+                ariaLabel={t("settings.notifications.weeklyDigest")}
+                checked={weeklyDigest}
+                onChange={(next) => {
+                  setWeeklyDigest(next);
+                  writeBoolPref("myai-notify-weekly-digest", next);
+                }}
+              />
                 </div>
 
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Product Updates</div>
+                    <div className="settings-row-title">{t("settings.notifications.productUpdates")}</div>
                     <div className="settings-row-sub">
                       New features, improvements, and announcements.
                     </div>
                   </div>
-                  <LiquidToggle checked={productUpdates} onChange={setProductUpdates} />
+                  <LiquidToggle
+                ariaLabel={t("settings.notifications.productUpdates")}
+                checked={productUpdates}
+                onChange={(next) => {
+                  setProductUpdates(next);
+                  writeBoolPref("myai-notify-product-updates", next);
+                }}
+              />
                 </div>
               </div>
             </section>
@@ -270,7 +445,14 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Progress and completion alerts from your AI agents.
                     </div>
                   </div>
-                  <LiquidToggle checked={agentUpdates} onChange={setAgentUpdates} />
+                  <LiquidToggle
+                ariaLabel={t("settings.notifications.agentUpdates")}
+                checked={agentUpdates}
+                onChange={(next) => {
+                  setAgentUpdates(next);
+                  writeBoolPref("myai-notify-agent-updates", next);
+                }}
+              />
                 </div>
 
                 <div className="settings-row">
@@ -280,7 +462,14 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       When connected apps perform or trigger actions.
                     </div>
                   </div>
-                  <LiquidToggle checked={connectorActivity} onChange={setConnectorActivity} />
+                  <LiquidToggle
+                ariaLabel={t("settings.notifications.connectorActivity")}
+                checked={connectorActivity}
+                onChange={(next) => {
+                  setConnectorActivity(next);
+                  writeBoolPref("myai-notify-connector-activity", next);
+                }}
+              />
                 </div>
 
                 <div className="settings-row">
@@ -291,7 +480,13 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   <button
                     type="button"
                     className="settings-pill-btn"
-                    onClick={() => setQuietHoursEnabled((q) => !q)}
+                    onClick={() =>
+                setQuietHoursEnabled((q) => {
+                  const next = !q;
+                  writeBoolPref("myai-notify-quiet-hours", next);
+                  return next;
+                })
+              }
                   >
                     {quietHoursEnabled ? "Enabled" : "Enable"}
                   </button>
@@ -302,23 +497,24 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
         ) : activeTab === "privacy" ? (
           <div className="appearance-wrap">
             <section className="settings-section">
-              <h2>Privacy &amp; Security</h2>
-              <p className="settings-desc">Manage your account security and privacy preferences.</p>
+              <h2>{t("settings.privacy.title")}</h2>
+              <p className="settings-desc">{t("settings.privacy.desc")}</p>
             </section>
 
             <section className="settings-section">
-              <div className="settings-group-label">Linked social accounts</div>
+              <div className="settings-group-label">{t("settings.privacy.linkedAccounts")}</div>
               <div className="settings-rows">
                 <div className="settings-row">
                   <div className="settings-row-title">Google</div>
                   <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-                    {googleLinked && <span className="badge-green">Linked</span>}
+                    <span className="text-xs text-[#9ca3af]">Not available</span>
                     <button
                       type="button"
-                      className={googleLinked ? "settings-pill-btn" : "privacy-link-btn"}
-                      onClick={() => setGoogleLinked((v) => !v)}
+                      disabled
+                      aria-disabled="true"
+                      className="settings-pill-btn opacity-50 cursor-not-allowed"
                     >
-                      {googleLinked ? "Unlink" : "Link"}
+                      Not available
                     </button>
                   </div>
                 </div>
@@ -326,13 +522,14 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                 <div className="settings-row">
                   <div className="settings-row-title">GitHub</div>
                   <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-                    {githubLinked && <span className="badge-green">Linked</span>}
+                    <span className="text-xs text-[#9ca3af]">Not available</span>
                     <button
                       type="button"
-                      className={githubLinked ? "settings-pill-btn" : "privacy-link-btn"}
-                      onClick={() => setGithubLinked((v) => !v)}
+                      disabled
+                      aria-disabled="true"
+                      className="settings-pill-btn opacity-50 cursor-not-allowed"
                     >
-                      {githubLinked ? "Unlink" : "Link"}
+                      Not available
                     </button>
                   </div>
                 </div>
@@ -340,13 +537,14 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                 <div className="settings-row">
                   <div className="settings-row-title">Apple</div>
                   <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-                    {appleLinked && <span className="badge-green">Linked</span>}
+                    <span className="text-xs text-[#9ca3af]">Not available</span>
                     <button
                       type="button"
-                      className={appleLinked ? "settings-pill-btn" : "privacy-link-btn"}
-                      onClick={() => setAppleLinked((v) => !v)}
+                      disabled
+                      aria-disabled="true"
+                      className="settings-pill-btn opacity-50 cursor-not-allowed"
                     >
-                      {appleLinked ? "Unlink" : "Link"}
+                      Not available
                     </button>
                   </div>
                 </div>
@@ -354,38 +552,22 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
 
               <div className="twofa-card">
                 <div>
-                  <div className="settings-row-title">Two-factor authentication</div>
+                  <div className="settings-row-title">{t("settings.privacy.twoFactor")}</div>
                   <div className="settings-row-sub">
-                    Add an extra layer of security to your account.
+                    {t("settings.privacy.twoFactorDesc")}
                   </div>
                 </div>
-                <span className="badge-green">Enabled</span>
+                <span className="text-xs text-[#9ca3af]">{t("settings.privacy.notConfigured")}</span>
               </div>
             </section>
 
             <section className="settings-section">
-              <div className="settings-group-label">Active sessions</div>
+              <div className="settings-group-label">{t("settings.privacy.activeSessions")}</div>
               <div className="settings-rows">
                 <div className="settings-row">
-                  <div>
-                    <div className="settings-row-title">MacBook Pro · Chrome</div>
-                    <div className="settings-row-sub">Milan, Italy · Current session</div>
+                  <div className="settings-row-sub">
+                    {t("settings.privacy.activeSessionsDesc")}
                   </div>
-                  <span className="badge-green">Current session</span>
-                </div>
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-row-title">iPhone 15 Pro · Safari</div>
-                    <div className="settings-row-sub">Milan, Italy · 2 hours ago</div>
-                  </div>
-                  <span className="badge-red">Milan, Italy · 2 hours ago</span>
-                </div>
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-row-title">iPad Air · Agentra App</div>
-                    <div className="settings-row-sub">Rome, Italy · Yesterday</div>
-                  </div>
-                  <span className="badge-red">Rome, Italy · Yesterday</span>
                 </div>
               </div>
             </section>
@@ -395,34 +577,70 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
               <div className="settings-rows">
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Use conversation data to improve AI</div>
+                    <div className="settings-row-title">{t("settings.privacy.saveChatHistory")}</div>
                     <div className="settings-row-sub">
-                      Allow Agentra to learn from your conversations.
+                      {t("settings.privacy.saveChatHistoryDesc")}
                     </div>
                   </div>
-                  <LiquidToggle checked={improveAi} onChange={setImproveAi} />
+                  <LiquidToggle
+                    ariaLabel={t("settings.privacy.saveChatHistory")}
+                    checked={saveHistory}
+                    onChange={(next) => {
+                      setSaveHistory(next);
+                      writeBoolPref("myai-save-chat-history", next);
+                    }}
+                  />
                 </div>
 
                 <div className="settings-row">
                   <div>
-                    <div className="settings-row-title">Share analytics</div>
+                    <div className="settings-row-title">{t("settings.privacy.improveAi")}</div>
                     <div className="settings-row-sub">
-                      Help improve the product with anonymous usage data.
+                      {t("settings.privacy.improveAiDesc")}
                     </div>
                   </div>
-                  <LiquidToggle checked={shareAnalytics} onChange={setShareAnalytics} />
+                  <LiquidToggle
+                    ariaLabel={t("settings.privacy.improveAi")}
+                    checked={improveAi}
+                    onChange={(next) => {
+                      setImproveAi(next);
+                      writeBoolPref("myai-privacy-improve-ai", next);
+                    }}
+                  />
+                </div>
+
+                <div className="settings-row">
+                  <div>
+                    <div className="settings-row-title">{t("settings.privacy.shareAnalytics")}</div>
+                    <div className="settings-row-sub">
+                      {t("settings.privacy.shareAnalyticsDesc")}
+                    </div>
+                  </div>
+                  <LiquidToggle
+                    ariaLabel={t("settings.privacy.shareAnalytics")}
+                    checked={shareAnalytics}
+                    onChange={(next) => {
+                      setShareAnalytics(next);
+                      writeBoolPref("myai-privacy-share-analytics", next);
+                    }}
+                  />
                 </div>
               </div>
 
               <div className="danger-card">
                 <div>
-                  <div className="danger-title">Delete account</div>
+                  <div className="danger-title">{t("settings.privacy.deleteAccount")}</div>
                   <div className="danger-sub">
-                    Permanently delete your account and all data. This cannot be undone.
+                    {t("settings.privacy.deleteAccountDesc")}
                   </div>
                 </div>
-                <button type="button" className="danger-btn">
-                  Delete account
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="danger-btn opacity-50 cursor-not-allowed"
+                >
+                  {t("settings.privacy.deleteAccount")}
                 </button>
               </div>
             </section>
@@ -431,7 +649,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
           <div className="appearance-wrap">
             <section className="settings-section">
               <h2>Billing &amp; Plans</h2>
-              <p className="settings-desc">Manage your subscription and payment details.</p>
+              <p className="settings-desc">{t("settings.billing.desc")}</p>
 
               <div className="billing-top-grid">
                 <div className="billing-plan-card">
@@ -581,7 +799,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Show AI responses as they generate, word by word.
                     </div>
                   </div>
-                  <LiquidToggle checked={webhook1} onChange={setWebhook1} />
+                  <LiquidToggle ariaLabel="Webhook 1" checked={webhook1} onChange={setWebhook1} />
                 </div>
                 <div className="settings-row">
                   <div>
@@ -590,7 +808,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Trigger webhook when an agent task completes.
                     </div>
                   </div>
-                  <LiquidToggle checked={webhook2} onChange={setWebhook2} />
+                  <LiquidToggle ariaLabel="Webhook 2" checked={webhook2} onChange={setWebhook2} />
                 </div>
                 <div className="settings-row">
                   <div>
@@ -599,7 +817,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                       Notify endpoint on failed API requests.
                     </div>
                   </div>
-                  <LiquidToggle checked={webhook3} onChange={setWebhook3} />
+                  <LiquidToggle ariaLabel="Webhook 3" checked={webhook3} onChange={setWebhook3} />
                 </div>
               </div>
             </section>
@@ -625,30 +843,126 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
         ) : (
         <>
         <section className="settings-section">
-          <h2>Profile</h2>
+          <h2>{t("settings.profile.title")}</h2>
           <p className="settings-desc">Manage your personal information and public profile.</p>
 
           <div className="profile-card">
             <div className="profile-info">
               <div className="profile-avatar">
-                {userName.slice(0, 1).toUpperCase()}
+                {displayName.slice(0, 1).toUpperCase()}
               </div>
               <div>
                 <span className="profile-badge">Free</span>
-                <div className="profile-name">{userName}</div>
+                <div className="profile-name">{displayName}</div>
                 <div className="profile-email">
-                  {userName.includes("@") ? userName : "user@myai.dev"}
+                  {displayName.includes("@") ? displayName : "user@myai.dev"}
                 </div>
               </div>
             </div>
-            <button type="button" className="settings-pill-btn">
-              ✎ Edit
-            </button>
+            {!isEditingProfile && (
+              <button
+                type="button"
+                className="settings-pill-btn"
+                onClick={() => {
+                  setEditName(displayName);
+                  setProfileError(null);
+                  setIsEditingProfile(true);
+                }}
+              >
+                ✎ {t("settings.profile.edit")}
+              </button>
+            )}
           </div>
+          {isEditingProfile && (
+            <form
+              className="mt-3 flex flex-col gap-2"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (isSavingProfile) return;
+                const trimmed = editName.trim();
+                if (!trimmed) {
+                  setProfileError("Name cannot be empty.");
+                  return;
+                }
+                setIsSavingProfile(true);
+                setProfileError(null);
+                try {
+                  const token =
+                    typeof localStorage !== "undefined"
+                      ? localStorage.getItem("mycodeai_token")
+                      : null;
+                  const res = await fetch("/api/auth/me", {
+                    method: "PATCH",
+                    credentials: "include",
+                    headers: {
+                      "Content-Type": "application/json",
+                      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
+                    body: JSON.stringify({ username: trimmed }),
+                  });
+                  if (!res.ok) {
+                    const errBody = await res.json().catch(() => ({}));
+                    throw new Error(
+                      typeof errBody?.detail === "string"
+                        ? errBody.detail
+                        : `Failed to update profile (${res.status})`
+                    );
+                  }
+                  const updated = await res.json();
+                  const nextName = updated.username || trimmed;
+                  setDisplayName(nextName);
+                  onUserNameChange?.(nextName);
+                  setIsEditingProfile(false);
+                } catch (err) {
+                  setProfileError(
+                    err instanceof Error ? err.message : "Failed to update profile."
+                  );
+                } finally {
+                  setIsSavingProfile(false);
+                }
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="Profile name"
+                  value={editName}
+                  disabled={isSavingProfile}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="settings-select flex-1"
+                  maxLength={128}
+                />
+                <button
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className="settings-pill-btn"
+                >
+                  {isSavingProfile ? "Saving..." : t("settings.profile.save")}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingProfile}
+                  onClick={() => {
+                    setIsEditingProfile(false);
+                    setEditName(displayName);
+                    setProfileError(null);
+                  }}
+                  className="settings-pill-btn"
+                >
+                  {t("settings.profile.cancel")}
+                </button>
+              </div>
+              {profileError && (
+                <div role="alert" className="text-xs text-red-500">
+                  {profileError}
+                </div>
+              )}
+            </form>
+          )}
         </section>
 
         <section className="settings-section">
-          <h2>Default Behaviour</h2>
+          <h2>{t("settings.behaviour.title")}</h2>
           <p className="settings-desc">
             Manage your assistant&apos;s default behaviour and display preferences.
           </p>
@@ -656,7 +970,7 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
           <div className="settings-rows">
             <div className="settings-row">
               <div>
-                <div className="settings-row-title">Default AI Model</div>
+                <div className="settings-row-title">{t("settings.model.label")}</div>
                 <div className="settings-row-sub">
                   Model used for new conversations unless overridden.
                 </div>
@@ -672,37 +986,22 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
 
             <div className="settings-row">
               <div>
-                <div className="settings-row-title">System Language</div>
-                <div className="settings-row-sub">Language used in all AI responses.</div>
+                <div className="settings-row-title">{t("settings.language.label")}</div>
+                <div className="settings-row-sub">{t("settings.language.description")}</div>
               </div>
               <select
                 className="settings-select"
+                aria-label={t("settings.language.label")}
                 value={systemLang}
                 onChange={(e) => {
-                  const next = e.target.value;
-                  setSystemLang(next);
-                  localStorage.setItem("myai-language", next);
-                  const langMap: Record<string, string> = {
-                    English: "en",
-                    Tamil: "ta",
-                    Hindi: "hi",
-                    Spanish: "es",
-                    French: "fr",
-                    German: "de",
-                    Japanese: "ja",
-                    Chinese: "zh",
-                  };
-                  document.documentElement.lang = langMap[next] || "en";
+                  setSystemLang(e.target.value as SupportedLanguage);
                 }}
               >
-                <option value="English">English</option>
-                <option value="Tamil">Tamil</option>
-                <option value="Hindi">Hindi</option>
-                <option value="Spanish">Spanish</option>
-                <option value="French">French</option>
-                <option value="German">German</option>
-                <option value="Japanese">Japanese</option>
-                <option value="Chinese">Chinese</option>
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -713,7 +1012,11 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Show AI responses as they generate, word by word.
                 </div>
               </div>
-              <LiquidToggle checked={streaming} onChange={setStreaming} />
+              <LiquidToggle
+                ariaLabel={t("settings.streaming.label")}
+                checked={streaming}
+                onChange={setStreaming}
+              />
             </div>
 
             <div className="settings-row">
@@ -723,17 +1026,11 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Show suggested follow-up questions after each response.
                 </div>
               </div>
-              <LiquidToggle checked={followUps} onChange={setFollowUps} />
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-row-title">Save Chat History</div>
-                <div className="settings-row-sub">
-                  Store your conversations for later reference.
-                </div>
-              </div>
-              <LiquidToggle checked={saveHistory} onChange={setSaveHistory} />
+              <LiquidToggle
+                ariaLabel={t("settings.followUps.label")}
+                checked={followUps}
+                onChange={setFollowUps}
+              />
             </div>
 
             <div className="settings-row">
@@ -743,7 +1040,11 @@ export function SettingsPage({ userName, onClose }: SettingsPageProps) {
                   Display sources when the AI searches the web.
                 </div>
               </div>
-              <LiquidToggle checked={citations} onChange={setCitations} />
+              <LiquidToggle
+                ariaLabel={t("settings.citations.label")}
+                checked={citations}
+                onChange={setCitations}
+              />
             </div>
           </div>
         </section>

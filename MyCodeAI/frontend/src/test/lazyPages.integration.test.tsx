@@ -66,7 +66,7 @@ describe("Lazy-loaded secondary pages integration (App.tsx)", () => {
 
     expect(await screen.findByText(/general/i)).toBeInTheDocument();
 
-    const closeBtn = screen.getByRole("button", { name: "✕" });
+    const closeBtn = screen.getByRole("button", { name: "Close" });
     await user.click(closeBtn);
     await waitFor(() => {
       expect(screen.getByPlaceholderText(/ask anything/i)).toBeInTheDocument();

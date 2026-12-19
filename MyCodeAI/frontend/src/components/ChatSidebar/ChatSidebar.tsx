@@ -2,6 +2,8 @@ import "./ChatSidebar.css";
 
 interface ChatSidebarProps {
   isOpen: boolean;
+  compactSidebar?: boolean;
+  showSidebarLabels?: boolean;
   onClose: () => void;
   onNewChat: () => void;
 }
@@ -24,11 +26,21 @@ const RECENT_CHATS = [
   "Regulatory Updates Tracker",
 ];
 
-export function ChatSidebar({ isOpen, onClose, onNewChat }: ChatSidebarProps) {
+export function ChatSidebar({
+  isOpen,
+  compactSidebar = false,
+  showSidebarLabels = true,
+  onClose,
+  onNewChat,
+}: ChatSidebarProps) {
   return (
     <>
       {isOpen && <div className="chat-sidebar-backdrop" onClick={onClose} />}
-      <aside className={`chat-sidebar ${isOpen ? "chat-sidebar-open" : ""}`}>
+      <aside
+        className={`chat-sidebar ${isOpen ? "chat-sidebar-open" : ""} ${
+          compactSidebar ? "chat-sidebar-compact" : ""
+        } ${!showSidebarLabels ? "chat-sidebar-hide-labels" : ""}`.trim()}
+      >
         <div className="chat-sidebar-header">
           <div className="chat-sidebar-brand">
             <span className="signin-orb" aria-hidden="true" />
@@ -49,6 +61,8 @@ export function ChatSidebar({ isOpen, onClose, onNewChat }: ChatSidebarProps) {
             <button
               key={item.id}
               type="button"
+              aria-label={item.label}
+              title={item.label}
               className={`chat-nav-item ${item.id === "new" ? "chat-nav-active" : ""}`}
               onClick={() => {
                 if (item.id === "new") onNewChat();
