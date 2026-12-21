@@ -24,7 +24,7 @@ dist/
 data/chroma/
 
 # Model artifacts
-models/
+/models/
 checkpoints/
 *.pt
 *.pth
