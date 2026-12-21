@@ -31,6 +31,17 @@ def isolated_test_database(tmp_path_factory: pytest.TempPathFactory):
     db_conn.SessionLocal.configure(bind=orig_engine)
 
 
+@pytest.fixture(autouse=True)
+def block_live_llm_connections(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Fail any test attempting a real connection to the LLM host unless marked @pytest.mark.live_llm."""
+    if request.node.get_closest_marker("live_llm"):
+        pytest.skip("live_llm tests are skipped by default")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:9")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def get_test_auth_headers() -> dict[str, str]:
     db_conn.init_db()
     db = db_conn.SessionLocal()

@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 import pytest
 
+from backend.app.api.dependencies import get_llm_provider
 from backend.app.api.routes.codex import read_workspace_context
 from backend.app.api.routes.terminal import get_terminal_manager
 from backend.app.auth.dependencies import get_current_user
@@ -583,11 +584,11 @@ def test_pre_retrieval_diagnostic_logging(caplog):
         fake_user = MagicMock(id="u1", username="tester")
         fake_user = MagicMock(id="u1", username="tester")
         fake_llm = MagicMock()
-        fake_llm.chat = AsyncMock(return_value=MagicMock(content="Found `addTodoItem`.", model="qwen3", usage={}))
+        fake_llm.chat = AsyncMock(return_value=MagicMock(content="Found `addTodoItem`.", model="qwen3", provider="ollama", usage={}))
         app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
         try:
             with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)), \
-                 patch("backend.app.api.routes.codex.get_llm_provider", return_value=fake_llm), \
                  caplog.at_level(logging.INFO, logger="mycodeai.codex"):
                 client = TestClient(app)
                 resp = client.post(
@@ -732,11 +733,11 @@ def test_error_context_extraction_security_and_codex_integration(caplog):
 
         fake_user = MagicMock(id="u1", username="tester")
         fake_llm = MagicMock()
-        fake_llm.chat = AsyncMock(return_value=MagicMock(content="Check `line_15`.", model="qwen3", usage={}))
+        fake_llm.chat = AsyncMock(return_value=MagicMock(content="Check `line_15`.", model="qwen3", provider="ollama", usage={}))
         app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
         try:
             with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)), \
-                 patch("backend.app.api.routes.codex.get_llm_provider", return_value=fake_llm), \
                  caplog.at_level(logging.INFO, logger="mycodeai.codex"):
                 client = TestClient(app)
                 resp = client.post(
@@ -821,12 +822,12 @@ def test_kebab_case_dom_id_and_event_handler_connection(caplog):
         fake_user = MagicMock(id="u1", username="tester")
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(
-            return_value=MagicMock(content="The `themeToggle` click handler toggles `dark`.", model="qwen3", usage={})
+            return_value=MagicMock(content="The `themeToggle` click handler toggles `dark`.", model="qwen3", provider="ollama", usage={})
         )
         app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
         try:
             with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)), \
-                 patch("backend.app.api.routes.codex.get_llm_provider", return_value=fake_llm), \
                  caplog.at_level(logging.INFO, logger="mycodeai.codex"):
                 client = TestClient(app)
                 resp = client.post(
@@ -923,12 +924,12 @@ def test_search_code_action_fallback_and_multi_topic_followup(caplog):
         fake_user = MagicMock(id="u1", username="tester")
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(
-            return_value=MagicMock(content="Created via `taskForm` submit handler.", model="qwen3", usage={})
+            return_value=MagicMock(content="Created via `taskForm` submit handler.", model="qwen3", provider="ollama", usage={})
         )
         app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
         try:
             with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)), \
-                 patch("backend.app.api.routes.codex.get_llm_provider", return_value=fake_llm), \
                  caplog.at_level(logging.INFO, logger="mycodeai.codex"):
                 client = TestClient(app)
                 resp = client.post(
@@ -968,12 +969,12 @@ def test_inner_statement_expands_enclosing_handler_in_codex(caplog):
         fake_user = MagicMock(id="u1", username="tester")
         fake_llm = MagicMock()
         fake_llm.chat = AsyncMock(
-            return_value=MagicMock(content="Inserts `newTask` at the beginning.", model="qwen3", usage={})
+            return_value=MagicMock(content="Inserts `newTask` at the beginning.", model="qwen3", provider="ollama", usage={})
         )
         app.dependency_overrides[get_current_user] = lambda: fake_user
+        app.dependency_overrides[get_llm_provider] = lambda: fake_llm
         try:
             with patch.object(TerminalSessionManager, "resolve_workspace", return_value=str(root)), \
-                 patch("backend.app.api.routes.codex.get_llm_provider", return_value=fake_llm), \
                  caplog.at_level(logging.INFO, logger="mycodeai.codex"):
                 client = TestClient(app)
                 resp = client.post(

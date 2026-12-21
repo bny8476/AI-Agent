@@ -1,0 +1,13 @@
+# Documented pip-audit allowlist (verified 2026-12-21)
+# Unfixed entries are re-reviewed monthly.
+# No-fix upstream advisories:
+PYSEC-2026-311    # chromadb 1.5.9 - no fix version available (2026-12-21)
+PYSEC-2026-3813   # chromadb 1.5.9 - no fix version available (2026-12-21)
+PYSEC-2026-3814   # chromadb 1.5.9 - no fix version available (2026-12-21)
+PYSEC-2026-3815   # chromadb 1.5.9 - no fix version available (2026-12-21)
+PYSEC-2026-4403   # orjson 3.13.0 - no fix version available (2026-12-21)
+PYSEC-2026-4404   # orjson 3.13.0 - no fix version available (2026-12-21)
+PYSEC-2026-4405   # orjson 3.13.0 - no fix version available (2026-12-21)
+PYSEC-2026-4406   # orjson 3.13.0 - no fix version available (2026-12-21)
+# Dev-only test runner constraint (pytest-asyncio 0.26.0 requires pytest<9):
+PYSEC-2026-1845   # pytest 8.4.2 - dev-only (2026-12-21)

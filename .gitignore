@@ -1,0 +1,5 @@
+MyCodeAI_backups/
+*.bak
+.env
+.env.*
+*.db
