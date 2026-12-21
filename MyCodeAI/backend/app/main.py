@@ -14,11 +14,11 @@ from backend.app.api.routes.projects import router as projects_router
 from backend.app.api.routes.rag import router as rag_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.api.routes.terminal import router as terminal_router
-from backend.app.auth.routes import router as auth_router, verify_csrf_token
+from backend.app.auth.routes import router as auth_router
+from backend.app.auth.routes import verify_csrf_token
 from backend.app.config.settings import get_settings
 from backend.app.database.connection import SessionLocal, init_db
 from backend.app.database.repositories.project_repository import ProjectRepository
-from backend.app.database.connection import init_db
 
 settings = get_settings()
 

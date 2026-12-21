@@ -4,7 +4,7 @@ import jwt
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
-from backend.app.auth.security import create_access_token, decode_access_token
+from backend.app.auth.security import decode_access_token
 from backend.app.config.settings import get_settings
 from backend.app.database.connection import SessionLocal, init_db
 from backend.app.database.models import User

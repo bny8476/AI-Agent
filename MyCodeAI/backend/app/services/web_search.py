@@ -10,7 +10,6 @@ from ddgs import DDGS
 
 from backend.app.config.settings import Settings
 
-
 logger = logging.getLogger("mycodeai.web_search")
 
 

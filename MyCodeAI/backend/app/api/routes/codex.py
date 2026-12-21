@@ -1,13 +1,12 @@
-from collections import deque
 import logging
 import os
-from pathlib import Path
 import re
 import uuid
+from collections import deque
+from pathlib import Path
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-
-from typing import List, Optional
 from pydantic import BaseModel
 
 from backend.app.api.dependencies import (
@@ -17,16 +16,30 @@ from backend.app.api.dependencies import (
 )
 from backend.app.api.routes.terminal import get_terminal_manager
 from backend.app.auth.dependencies import get_current_user
+from backend.app.codex.grounding import validate_codex_grounding  # noqa: F401
+from backend.app.codex.proposals import (
+    ApplyEditRequest,
+    ProposeEditRequest,
+    _build_server_proposal_from_code_block,
+    _detect_ordinary_code_edit_repair,
+    _inspect_codex_proposal_for_repair,
+)  # noqa: F401
 from backend.app.config.settings import Settings, get_settings
 from backend.app.database.models import User
 from backend.app.harness import AgentHarness
 from backend.app.llm.base import ChatMessage as LLMChatMessage
+from backend.app.llm.base import (
+    LLMConfigurationError,
+    LLMProvider,
+    LLMProviderUnavailableError,
+    LLMTimeoutError,
+)
+from backend.app.models.chat import ChatRequest, ChatResponse
 from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
 from backend.app.rag.retrieval import RAGRetrievalService
 from backend.app.security.path_validator import PathValidationError, PathValidator
 from backend.app.terminal.session_manager import TerminalNotFoundError, TerminalSessionManager
 from backend.app.tools.edit.safe_editor import (
-    ApplyChangeInput,
     ApplyResult,
     DiffProposalError,
     DiffProposalRecord,
@@ -42,13 +55,6 @@ from backend.app.tools.testing.test_runner import (
     discover_project_tests,
     run_project_tests,
 )
-from backend.app.llm.base import (
-    LLMConfigurationError,
-    LLMProvider,
-    LLMProviderUnavailableError,
-    LLMTimeoutError,
-)
-from backend.app.models.chat import ChatRequest, ChatResponse
 
 logger = logging.getLogger("mycodeai.codex")
 router = APIRouter(prefix="/api", tags=["codex"])
@@ -517,7 +523,7 @@ _GROUNDING_IGNORE_TOKENS = {
 }
 
 
-from backend.app.codex.grounding import validate_codex_grounding  # noqa: F401
+
 
 
 def _parse_workspace_excerpts(workspace_context: str) -> Optional[List[dict]]:
@@ -1563,14 +1569,7 @@ async def codex(
     )
 
 
-from backend.app.codex.proposals import (
-    ApplyEditRequest,
-    ProposeEditRequest,
-    _build_server_proposal_from_code_block,
-    _detect_ordinary_code_edit_repair,
-    _find_js_ts_definition_span,
-    _inspect_codex_proposal_for_repair,
-)  # noqa: F401
+
 
 
 @router.post("/codex/propose-edit", response_model=List[FileChangeProposal])

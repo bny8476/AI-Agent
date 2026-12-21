@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.app.api.dependencies import get_project_manager
 from backend.app.auth.dependencies import get_current_user
-from backend.app.database.models import User
 from backend.app.codebase.languages import get_language_registry
 from backend.app.codebase.languages.base import ProjectLanguageReport
+from backend.app.database.models import User
 from backend.app.models.project import (
     FileContentResponse,
     FileNode,

@@ -3,7 +3,14 @@ from pathlib import Path
 from typing import List, Optional
 
 from pydantic import BaseModel
-from backend.app.tools.edit.safe_editor import ApplyChangeInput, DiffProposalError, FileChangeInput, PathValidationError, PathValidator
+
+from backend.app.tools.edit.safe_editor import (
+    ApplyChangeInput,
+    DiffProposalError,
+    FileChangeInput,
+    PathValidationError,
+    PathValidator,
+)
 
 
 def _is_sensitive_file(rel: Path) -> bool:
@@ -17,6 +24,7 @@ def _inspect_codex_proposal_for_repair(
 ) -> tuple[Optional[str], Optional[str]]:
     """Return (error_message, verified_rel_path) if reply has a broken proposal, else (None, None)."""
     import json as _json
+
     from backend.app.tools.edit.safe_editor import _synthesize_patched_content
 
     fence_re = re.compile(r"```(?:codex-diff|json)\s*\n([\s\S]*?)```")
@@ -246,6 +254,7 @@ def _build_server_proposal_from_code_block(
     """Build a validated codex-diff proposal from a single Python code block under strict conditions."""
     import ast as _ast
     import json as _json
+
     from backend.app.tools.edit.safe_editor import LineRangePatch, _synthesize_patched_content
 
     low = (message or "").strip().lower()

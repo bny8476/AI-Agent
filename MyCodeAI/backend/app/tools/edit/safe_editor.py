@@ -1,8 +1,12 @@
 import difflib
 import hashlib
 import os
-from pathlib import Path
+import secrets
 import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -172,13 +176,6 @@ def apply_file_changes(
 
 
 # --- Phase 35.2: Unified Diff, Hunk-Level Apply & Rollback ---
-import hashlib
-import secrets
-import threading
-import time
-from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple
-
 
 _SENSITIVE_NAMES = {".env", "credentials"}
 

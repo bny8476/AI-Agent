@@ -8,7 +8,6 @@ from backend.app.rag.ingestion import IngestionError, RAGIngestionService
 from backend.app.rag.loaders import CodeLoader
 from backend.app.rag.retrieval import RAGRetrievalService, RetrievalError
 from backend.app.rag.vector_store import (
-    CODE_COLLECTION,
     DOCUMENTS_COLLECTION,
     ChromaVectorStore,
     VectorStoreError,
@@ -138,7 +137,7 @@ async def test_combined_retrieval_multi_doc_threshold_and_isolation(tmp_path) ->
 @pytest.mark.asyncio
 async def test_default_max_distance_threshold_accepts_0_70_and_rejects_above_0_72():
     from unittest.mock import AsyncMock, MagicMock
-    from backend.app.rag.retrieval import RetrievedChunk
+
     from backend.app.config.settings import Settings
     from backend.app.rag.vector_store import VectorSearchHit
 
@@ -170,7 +169,7 @@ async def test_default_max_distance_threshold_accepts_0_70_and_rejects_above_0_7
 @pytest.mark.asyncio
 async def test_retrieve_code_demotes_import_only_chunks_and_preserves_order():
     from unittest.mock import AsyncMock, MagicMock
-    from backend.app.rag.retrieval import RetrievedChunk
+
     from backend.app.rag.vector_store import VectorSearchHit
 
     mock_emb = MagicMock()
@@ -242,7 +241,7 @@ async def test_retrieve_code_demotes_import_only_chunks_and_preserves_order():
 @pytest.mark.asyncio
 async def test_retrieve_code_query_aware_prioritizes_router_registration():
     from unittest.mock import AsyncMock, MagicMock
-    from backend.app.rag.retrieval import RetrievedChunk
+
     from backend.app.rag.vector_store import VectorSearchHit
 
     mock_emb = MagicMock()
@@ -299,6 +298,7 @@ async def test_retrieve_code_query_aware_prioritizes_router_registration():
 @pytest.mark.asyncio
 async def test_retrieve_code_context_single_vs_multi_topic_packing():
     from unittest.mock import AsyncMock, MagicMock
+
     from backend.app.rag.retrieval import RetrievedChunk
 
     ret = RAGRetrievalService(

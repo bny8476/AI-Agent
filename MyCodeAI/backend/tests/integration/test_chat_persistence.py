@@ -2,7 +2,7 @@ import asyncio
 
 from fastapi.testclient import TestClient
 
-from backend.app.agent.chat_agent import ChatAgent, MAX_CHAT_HISTORY_MESSAGES
+from backend.app.agent.chat_agent import MAX_CHAT_HISTORY_MESSAGES, ChatAgent
 from backend.app.auth.security import create_access_token, hash_password
 from backend.app.config.settings import Settings, get_settings
 from backend.app.database.connection import SessionLocal

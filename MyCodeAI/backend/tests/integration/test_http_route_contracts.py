@@ -1,6 +1,7 @@
 import re
 import uuid
 from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -8,7 +9,6 @@ from backend.app.auth.dependencies import get_current_user
 from backend.app.config.settings import Settings, get_settings
 from backend.app.database.models import User
 from backend.app.main import create_app
-
 
 # Legitimate public / auth bootstrap endpoints excluded from 401-without-token checks
 PUBLIC_ALLOWLIST = {

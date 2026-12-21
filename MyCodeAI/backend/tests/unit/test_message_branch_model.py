@@ -1,6 +1,6 @@
 import tempfile
-from pathlib import Path
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, inspect
@@ -58,6 +58,7 @@ def test_message_branch_table_and_constraints():
 
 def test_regenerate_endpoint_creates_branches_and_enforces_security():
     from fastapi.testclient import TestClient
+
     from backend.app.auth.dependencies import get_current_user
     from backend.app.database.connection import get_db
     from backend.app.main import app

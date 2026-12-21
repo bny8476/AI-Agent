@@ -1,4 +1,5 @@
 from pathlib import Path
+
 import pytest
 
 from backend.app.security.path_validator import PathValidationError, PathValidator

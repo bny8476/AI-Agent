@@ -1,5 +1,4 @@
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -89,8 +88,8 @@ def test_hunk_diff_security_and_conflict_checks():
 
 
 def test_codex_routes_unique_and_openapi_valid():
-    from backend.app.main import app
     from backend.app.api.routes.codex import router as codex_router
+    from backend.app.main import app
 
     expected = [
         ("GET", "/api/codex/discover-tests/{project_id}"),
@@ -115,6 +114,7 @@ def test_codex_routes_unique_and_openapi_valid():
 
 def test_multi_file_atomic_apply_stale_and_compensation(tmp_path, monkeypatch):
     import os
+
     from backend.app.tools.edit.safe_editor import (
         DiffProposalError,
         FileChangeInput,
@@ -197,6 +197,7 @@ def test_multi_file_atomic_apply_stale_and_compensation(tmp_path, monkeypatch):
 
 def test_compensation_cleans_up_restore_temp_files_on_failure(tmp_path, monkeypatch):
     import os
+
     from backend.app.tools.edit.safe_editor import (
         DiffProposalError,
         FileChangeInput,
@@ -240,9 +241,11 @@ def test_compensation_cleans_up_restore_temp_files_on_failure(tmp_path, monkeypa
 
 def test_http_codex_diff_apply_and_rollback_endpoints(tmp_path: Path) -> None:
     from unittest.mock import MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
     from backend.app.terminal.session_manager import TerminalSessionManager
 
     target = tmp_path / "calc.py"

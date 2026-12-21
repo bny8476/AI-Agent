@@ -1,5 +1,5 @@
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.app.api.dependencies import get_llm_provider
 from backend.app.llm.provider import MockLLMProvider

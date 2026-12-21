@@ -1,9 +1,9 @@
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
+import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-import pytest
 from sqlalchemy import create_engine, text
 
 from backend.app.database.connection import Base, configure_sqlite_pragmas
@@ -108,6 +108,7 @@ def test_auto_migrate_false_and_backup_failure_refuse_migration(tmp_path: Path, 
 
 def test_account_deletion_cleans_message_branches_manually(tmp_path: Path):
     from unittest.mock import MagicMock, patch
+
     from backend.app.auth.routes import cleanup_user_account
     from backend.app.database.connection import SessionLocal
 

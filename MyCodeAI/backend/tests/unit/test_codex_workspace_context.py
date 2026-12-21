@@ -3,8 +3,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.app.api.dependencies import get_llm_provider
 from backend.app.api.routes.codex import read_workspace_context
@@ -570,9 +570,11 @@ def test_workspace_context_diagnostic_logging(caplog):
 def test_pre_retrieval_diagnostic_logging(caplog):
     import logging
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -606,10 +608,12 @@ def test_pre_retrieval_diagnostic_logging(caplog):
 
 def test_action_fallback_patterns_and_codex_integration():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _action_fallback_patterns, get_current_user
+    from backend.app.main import app
 
     assert _action_fallback_patterns("Find the function that adds a todo item.")[0] == "addEventListener('submit'"
     assert _action_fallback_patterns("Where does the delete button work?")[0] == "addEventListener('click'"
@@ -696,13 +700,15 @@ def test_extract_handler_window_bounds_and_security():
 def test_error_context_extraction_security_and_codex_integration(caplog):
     import logging
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.routes.codex import (
         _extract_error_locations,
         _retrieve_error_context,
         get_current_user,
     )
+    from backend.app.main import app
 
     assert _extract_error_locations('File "backend/app.py", line 42, in login') == [("backend/app.py", 42)]
     assert _extract_error_locations("at Login (src/Login.jsx:25:10)") == [("src/Login.jsx", 25)]
@@ -781,9 +787,11 @@ def test_parenthesized_filename_and_enclosing_handler_lookback():
 def test_kebab_case_dom_id_and_event_handler_connection(caplog):
     import logging
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.routes.codex import _detect_workspace_pre_retrieval, get_current_user
+    from backend.app.main import app
 
     assert _detect_workspace_pre_retrieval("Find the click handler for theme-toggle") == {
         "tool": "search_code",
@@ -847,6 +855,7 @@ def test_kebab_case_dom_id_and_event_handler_connection(caplog):
 
 def test_improved_code_question_detection_and_followups():
     from types import SimpleNamespace
+
     from backend.app.api.routes.codex import _detect_workspace_pre_retrieval
 
     assert _detect_workspace_pre_retrieval("Show the complete callback that runs when theme-toggle is clicked.") == {
@@ -894,9 +903,11 @@ def test_search_code_action_fallback_and_multi_topic_followup(caplog):
     import logging
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.routes.codex import _detect_workspace_pre_retrieval, get_current_user
+    from backend.app.main import app
 
     multi_hist = [
         SimpleNamespace(role="user", content="Show the complete callback that runs when theme-toggle is clicked."),
@@ -948,9 +959,11 @@ def test_search_code_action_fallback_and_multi_topic_followup(caplog):
 def test_inner_statement_expands_enclosing_handler_in_codex(caplog):
     import logging
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -991,12 +1004,13 @@ def test_inner_statement_expands_enclosing_handler_in_codex(caplog):
 
 
 def test_deterministic_verbatim_source_delivery():
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _is_verbatim_source_request, get_current_user
+    from backend.app.main import app
 
     assert _is_verbatim_source_request("Show the complete callback.") is True
     assert _is_verbatim_source_request("Display the full function.") is True
@@ -1056,10 +1070,12 @@ def test_deterministic_verbatim_source_delivery():
 
 def test_extra_evidence_preserved_when_prefix_in_workspace_context():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1102,10 +1118,12 @@ def test_extra_evidence_preserved_when_prefix_in_workspace_context():
 def test_followup_fallthrough_and_workspace_language_context():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _detect_workspace_pre_retrieval, get_current_user
+    from backend.app.main import app
 
     # 1. Explicit topic in callback request falls through to topic retrieval
     assert _detect_workspace_pre_retrieval("Show the complete callback that creates a todo item.", history=[]) == {
@@ -1148,10 +1166,12 @@ def test_followup_fallthrough_and_workspace_language_context():
 
 def test_history_relevance_filtering_and_workspace_language_priority():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1204,10 +1224,12 @@ def test_history_relevance_filtering_and_workspace_language_priority():
 
 def test_natural_followup_cues_preserve_python_history():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1258,10 +1280,12 @@ def test_natural_followup_cues_preserve_python_history():
 
 def test_four_reliability_corrections():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _detect_workspace_pre_retrieval, get_current_user
+    from backend.app.main import app
 
     # 1. Generic "do" must not become a symbol-search query
     assert _detect_workspace_pre_retrieval("What does this function do?") is None
@@ -1311,14 +1335,16 @@ def test_four_reliability_corrections():
 
 def test_verbatim_file_delivery_and_svg_css_allowlist():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import (
         _is_verbatim_source_request,
         get_current_user,
         validate_codex_grounding,
     )
+    from backend.app.main import app
 
     assert _is_verbatim_source_request("Read todo.html") is True
     assert _is_verbatim_source_request("Show me todo.html") is True
@@ -1408,8 +1434,9 @@ def test_modification_intent_pre_retrieval_and_verbatim_exclusion():
 
 def test_query_relevant_file_window_retrieval():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import (
         _detect_workspace_pre_retrieval,
@@ -1417,6 +1444,7 @@ def test_query_relevant_file_window_retrieval():
         get_current_user,
         validate_codex_grounding,
     )
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1539,10 +1567,12 @@ def test_competing_functions_ranking_and_determinism():
 
 def test_actual_llm_prompt_receives_sorted_source():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1609,10 +1639,12 @@ def test_query_term_normalization_variations():
 
 def test_competing_functions_without_comments_and_llm_prompt():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _execute_codex_tool, get_current_user
+    from backend.app.main import app
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1669,10 +1701,12 @@ def test_competing_functions_without_comments_and_llm_prompt():
 
 def test_doubled_consonant_normalization_and_llm_prompt():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _extract_relevant_excerpt, get_current_user
+    from backend.app.main import app
 
     cases = [
         ("stopping", "function stopTask(id) { return id; }", "stopTask"),
@@ -1735,10 +1769,12 @@ def test_identifier_boundary_matching():
 
 def test_acronym_aware_pascalcase_matching_and_llm_prompt():
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import _line_matches_variant, get_current_user
+    from backend.app.main import app
 
     # A. Acronym tokenization
     assert _line_matches_variant("class HTMLTaskRenderer {}", "task") is True
@@ -1839,10 +1875,12 @@ def test_large_file_streaming_matching_parity(tmp_path: Path) -> None:
 
 def test_codex_prompt_includes_targeted_patch_instructions(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
     fake_user = MagicMock(id="u1", username="tester")
@@ -1912,10 +1950,12 @@ def test_validate_codex_grounding_json_proposals_and_ordinary_json() -> None:
 
 def test_bounded_one_shot_codex_proposal_repair(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     calc = tmp_path / "test_calculator.py"
     calc.write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
@@ -1980,10 +2020,12 @@ def test_bounded_one_shot_codex_proposal_repair(tmp_path: Path) -> None:
 
 def test_ordinary_code_edit_repair_trigger_and_exclusions(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     calc = tmp_path / "test_calculator.py"
     calc.write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
@@ -2062,10 +2104,12 @@ def test_ordinary_code_edit_repair_trigger_and_exclusions(tmp_path: Path) -> Non
 
 def test_repair_prompt_validation_edge_cases(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
     from backend.app.api.routes.codex import get_current_user
+    from backend.app.main import app
 
     calc = tmp_path / "test_calculator.py"
     calc.write_text("def calculate_total(price):\n    return price\n", encoding="utf-8")
@@ -2106,10 +2150,15 @@ def test_repair_prompt_validation_edge_cases(tmp_path: Path) -> None:
 
 def test_server_built_proposal_from_code_block(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock, patch
+
     from fastapi.testclient import TestClient
-    from backend.app.main import app
+
     from backend.app.api.dependencies import get_llm_provider
-    from backend.app.api.routes.codex import _build_server_proposal_from_code_block, get_current_user
+    from backend.app.api.routes.codex import (
+        _build_server_proposal_from_code_block,
+        get_current_user,
+    )
+    from backend.app.main import app
 
     calc = tmp_path / "test_calculator.py"
     calc.write_bytes(b"def calculate_total(price):\r\n    return price\r\n")
@@ -2208,8 +2257,15 @@ def test_server_proposal_rejects_oversized_and_identical_block(tmp_path: Path) -
 
 
 def test_server_proposal_preserves_crlf_and_valid_json_still_works(tmp_path: Path) -> None:
-    from backend.app.api.routes.codex import _build_server_proposal_from_code_block, _inspect_codex_proposal_for_repair
-    from backend.app.tools.edit.safe_editor import FileChangeInput, LineRangePatch, _synthesize_patched_content
+    from backend.app.api.routes.codex import (
+        _build_server_proposal_from_code_block,
+        _inspect_codex_proposal_for_repair,
+    )
+    from backend.app.tools.edit.safe_editor import (
+        FileChangeInput,
+        LineRangePatch,
+        _synthesize_patched_content,
+    )
 
     crlf_src = "def f():\r\n    return 1\r\n"
     (tmp_path / "calc.py").write_bytes(crlf_src.encode("utf-8"))
@@ -2224,7 +2280,8 @@ def test_server_proposal_preserves_crlf_and_valid_json_still_works(tmp_path: Pat
 
 
 def test_js_ts_server_built_proposals_and_lexer_edge_cases(tmp_path: Path) -> None:
-    from backend.app.api.routes.codex import _build_server_proposal_from_code_block, _find_js_ts_definition_span
+    from backend.app.api.routes.codex import _build_server_proposal_from_code_block
+    from backend.app.codex.proposals import _find_js_ts_definition_span
 
     js_src = (
         "// comment with { } braces\r\n"

@@ -211,8 +211,9 @@ def select_codex_message_branch(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> MessageOut:
-    from datetime import datetime, timezone
     import json
+    from datetime import datetime, timezone
+
     from backend.app.database.models import Conversation, Message, MessageBranch
 
     conv = (
@@ -307,6 +308,7 @@ def list_messages(
         assistant_ids = [m.message_id for m in msgs if m.role == "assistant"]
         if assistant_ids:
             import json
+
             from backend.app.database.models import MessageBranch
 
             rows = (
@@ -435,10 +437,12 @@ def regenerate_codex_assistant_message(
     cleaned = payload.content.strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="Message content cannot be empty")
-    from datetime import datetime, timezone
     import json
     import uuid
+    from datetime import datetime, timezone
+
     from sqlalchemy.exc import IntegrityError
+
     from backend.app.database.models import Conversation, Message, MessageBranch
 
     conv = (

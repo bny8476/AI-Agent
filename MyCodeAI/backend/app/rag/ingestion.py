@@ -1,10 +1,9 @@
+import uuid
 from dataclasses import dataclass
 from typing import List, Optional
-import uuid
 
 from backend.app.rag.embeddings import EmbeddingClient, EmbeddingError
 from backend.app.rag.loaders import CodeLoader, DocumentLoader, LoadedSegment, LoaderError
-from backend.app.rag.version_registry import RAGVersionRegistry, VersionRegistryError
 from backend.app.rag.vector_store import (
     CODE_COLLECTION,
     DOCUMENTS_COLLECTION,
@@ -12,6 +11,7 @@ from backend.app.rag.vector_store import (
     VectorStore,
     VectorStoreError,
 )
+from backend.app.rag.version_registry import RAGVersionRegistry, VersionRegistryError
 
 
 class IngestionError(Exception):

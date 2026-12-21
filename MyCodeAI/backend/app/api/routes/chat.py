@@ -27,11 +27,9 @@ from backend.app.models.chat import (
     ChatRequest,
     ChatResponse,
     HealthResponse,
-    WebSearchSourceSchema,
 )
-from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
-from backend.app.rag.retrieval import RAGRetrievalService, RetrievalError, RetrievedChunk
-from backend.app.services.web_search import WebSearchError, WebSearchService
+from backend.app.projects.manager import ProjectManager
+from backend.app.rag.retrieval import RAGRetrievalService
 
 logger = logging.getLogger("mycodeai.chat")
 router = APIRouter(prefix="/api", tags=["chat"])

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-from pathlib import Path
 import sqlite3
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
@@ -15,7 +15,8 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, text
 
 from backend.app.config.settings import PROJECT_ROOT, get_settings
-from backend.app.database.connection import Base, engine as default_engine
+from backend.app.database.connection import Base
+from backend.app.database.connection import engine as default_engine
 
 ALEMBIC_INI_PATH = PROJECT_ROOT / "backend" / "alembic.ini"
 

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-from pathlib import Path
 import socket
 import sqlite3
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory

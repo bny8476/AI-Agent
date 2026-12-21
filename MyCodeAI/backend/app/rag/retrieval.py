@@ -4,13 +4,13 @@ from typing import Any, Dict, List, Optional
 from backend.app.rag.chunking import _is_import_only_chunk
 from backend.app.rag.embeddings import EmbeddingClient, EmbeddingError
 from backend.app.rag.query_decomposition import decompose_query
-from backend.app.rag.version_registry import RAGVersionRegistry, VersionRegistryError
 from backend.app.rag.vector_store import (
     CODE_COLLECTION,
     DOCUMENTS_COLLECTION,
     VectorStore,
     VectorStoreError,
 )
+from backend.app.rag.version_registry import RAGVersionRegistry, VersionRegistryError
 
 
 def _query_intent_bonus(query: str, text: str) -> float:

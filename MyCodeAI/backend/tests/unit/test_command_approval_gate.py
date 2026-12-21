@@ -1,8 +1,8 @@
-from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest

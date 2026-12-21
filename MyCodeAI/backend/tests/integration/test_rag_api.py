@@ -2,8 +2,8 @@ from pathlib import Path
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -28,7 +28,7 @@ from backend.app.rag.embeddings import (
 from backend.app.rag.ingestion import RAGIngestionService
 from backend.app.rag.loaders import CodeLoader, DocumentLoader
 from backend.app.rag.retrieval import RAGRetrievalService
-from backend.app.rag.vector_store import ChromaVectorStore, VectorStoreError
+from backend.app.rag.vector_store import ChromaVectorStore
 from backend.app.rag.version_registry import RAGVersionRegistry
 
 
@@ -68,15 +68,14 @@ def rag_test_env(tmp_path: Path):
     # ProjectManager uses SessionLocal internally unless we patch or use a temp DB;
     # here we create a ProjectManager and override its DB session or use a mock-free approach:
     # ProjectManager uses SessionLocal, so we only need it for get_project/list_files.
-    manager = ProjectManager(allowed_roots=[str(workspace_root)])
-    # Store a project in memory-mapped dict on a lightweight wrapper if needed, or use real ProjectManager
     # Actually ProjectManager uses SessionLocal from connection.py; let's create a clean stub/wrapper:
     projects_store = {}
 
     class TestProjectManager(ProjectManager):
         def create_project(self, payload: ProjectCreate, owner_id: str = "local-user"):
-            from backend.app.models.project import ProjectResponse
             from datetime import datetime, timezone
+
+            from backend.app.models.project import ProjectResponse
             pid = f"proj-{len(projects_store) + 1}"
             now = datetime.now(timezone.utc)
             p = ProjectResponse(
@@ -332,7 +331,7 @@ def test_deletion_count_isolation_and_empty_document(rag_test_env):
     rag_test_env["active_user"]["user"] = rag_test_env["user_b"]
     r_b = client.post("/api/rag/documents", files={"file": ("b.txt", b"Python beta", "text/plain")})
     assert r_b.status_code == 201
-    doc_b = r_b.json()["document_id"]
+    assert r_b.json()["document_id"]
 
     # Deleting User A's document counts only User A's chunks
     rag_test_env["active_user"]["user"] = rag_test_env["user_a"]

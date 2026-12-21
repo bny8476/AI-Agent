@@ -104,8 +104,9 @@ def test_code_loader_respects_exclusions_ownership_and_limits(tmp_path) -> None:
 
 
 def test_code_loader_excludes_lockfiles_and_preserves_package_json(tmp_path):
-    from unittest.mock import MagicMock
     from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
     from backend.app.models.project import ProjectResponse
     from backend.app.rag.loaders import IGNORED_LOCKFILES
 
@@ -134,8 +135,9 @@ def test_code_loader_excludes_lockfiles_and_preserves_package_json(tmp_path):
 
 
 def test_code_loader_prioritizes_app_then_config_then_tests(tmp_path):
-    from unittest.mock import MagicMock
     from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
     from backend.app.models.project import ProjectResponse
 
     proj_dir = tmp_path / "repo"

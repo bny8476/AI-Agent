@@ -2,8 +2,8 @@ from datetime import datetime, timezone
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.app.api.dependencies import (
     get_llm_provider,

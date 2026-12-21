@@ -1,11 +1,10 @@
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import chromadb
-
 
 DOCUMENTS_COLLECTION = "rag_documents"
 CODE_COLLECTION = "rag_code"

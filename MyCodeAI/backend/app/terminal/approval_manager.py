@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import json
 import shlex
 import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Literal, Optional
 
 from sqlalchemy import update
@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from backend.app.database.connection import SessionLocal
 from backend.app.database.models import CommandApproval
-
 
 ApprovalStatus = Literal[
     "pending",
