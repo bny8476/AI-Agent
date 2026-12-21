@@ -1,4 +1,5 @@
 import { SearchMode, SearchResponse } from "../types/search";
+import { getAuthHeaders } from "./auth";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
@@ -9,7 +10,8 @@ export async function searchWorkspace(
 ): Promise<SearchResponse> {
   const res = await fetch(`${API_BASE}/search`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify({ project_id: projectId, query, mode }),
   });
 

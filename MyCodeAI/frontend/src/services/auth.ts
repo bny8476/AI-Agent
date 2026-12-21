@@ -18,16 +18,31 @@ const API_BASE = RAW_BASE
     : `${RAW_BASE}/api`
   : "/api";
 
-// In-memory access token fallback (HttpOnly cookie is also set by backend)
-let inMemoryToken: string | null = null;
+function readCsrfCookie(): string | null {
+  if (typeof document === "undefined" || !document.cookie) return null;
+  for (const part of document.cookie.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx === -1) continue;
+    const name = part.slice(0, idx).trim();
+    if (name === "csrf_token") {
+      try {
+        const val = decodeURIComponent(part.slice(idx + 1).trim());
+        return val || null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
 
+// Browser authentication relies on HttpOnly cookies; attach X-CSRF-Token when present.
 export function getAuthHeaders(): Record<string, string> {
-  return inMemoryToken ? { Authorization: `Bearer ${inMemoryToken}` } : {};
+  const csrf = readCsrfCookie();
+  return csrf ? { "X-CSRF-Token": csrf } : {};
 }
 
-export function clearAuthToken(): void {
-  inMemoryToken = null;
-}
+export function clearAuthToken(): void {}
 
 export async function fetchAuthStatus(): Promise<{
   needs_setup: boolean;
@@ -62,7 +77,6 @@ export async function setupAccount(payload: {
     throw new Error(body.detail || `Setup failed (${res.status})`);
   }
   const data = (await res.json()) as AuthResponse;
-  inMemoryToken = data.access_token;
   return data;
 }
 
@@ -81,12 +95,10 @@ export async function login(payload: {
     throw new Error(body.detail || "Invalid username or password.");
   }
   const data = (await res.json()) as AuthResponse;
-  inMemoryToken = data.access_token;
   return data;
 }
 
 export async function logout(): Promise<void> {
-  inMemoryToken = null;
   await fetch(`${API_BASE}/auth/logout`, {
     method: "POST",
     credentials: "include",
@@ -100,4 +112,40 @@ export async function fetchMe(): Promise<AuthUser> {
   });
   if (!res.ok) throw new Error("Not authenticated");
   return res.json() as Promise<AuthUser>;
+}
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ status: string }> {
+  const res = await fetch(`${API_BASE}/auth/change-password`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail || "Unable to update password.");
+  }
+  return res.json() as Promise<{ status: string }>;
+}
+
+export async function deleteAccount(
+  currentPassword: string
+): Promise<{ status: string; detail?: string }> {
+  const res = await fetch(`${API_BASE}/auth/me`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ current_password: currentPassword }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail || "Unable to delete account.");
+  }
+  return res.json() as Promise<{ status: string; detail?: string }>;
 }

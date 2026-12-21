@@ -5,6 +5,7 @@ import "./SettingsPage.css";
 import { ThemeSelector } from "./ThemeSelector";
 import { SUPPORTED_LANGUAGES, SupportedLanguage } from "../../i18n/languages";
 import { useTranslation } from "../../i18n/useTranslation";
+import { changePassword, deleteAccount } from "../../services/auth";
 
 interface SettingsPageProps {
   userName: string;
@@ -17,7 +18,28 @@ interface SettingsPageProps {
   onCompactSidebarChange?: (val: boolean) => void;
   showSidebarLabels?: boolean;
   onShowSidebarLabelsChange?: (val: boolean) => void;
+  showCitations?: boolean;
+  onShowCitationsChange?: (val: boolean) => void;
+  followUps?: boolean;
+  onFollowUpsChange?: (val: boolean) => void;
+  onAccountDeleted?: () => void;
   onClose: () => void;
+}
+
+const ALLOWED_DEFAULT_MODELS = ["Qwen3-0.6B"] as const;
+const DEFAULT_MODEL_KEY = "myai-default-model";
+
+function readDefaultModelPref(): string {
+  try {
+    if (typeof localStorage === "undefined") return "Qwen3-0.6B";
+    const raw = localStorage.getItem(DEFAULT_MODEL_KEY);
+    if (raw && (ALLOWED_DEFAULT_MODELS as readonly string[]).includes(raw)) {
+      return raw;
+    }
+    return "Qwen3-0.6B";
+  } catch {
+    return "Qwen3-0.6B";
+  }
 }
 
 function readBoolPref(key: string, defaultValue: boolean): boolean {
@@ -53,10 +75,97 @@ export function SettingsPage({
   onCompactSidebarChange,
   showSidebarLabels: showSidebarLabelsProp,
   onShowSidebarLabelsChange,
+  showCitations: showCitationsProp,
+  onShowCitationsChange,
+  followUps: followUpsProp,
+  onFollowUpsChange,
+  onAccountDeleted,
   onClose,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState("general");
   const [displayName, setDisplayName] = useState(userName);
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
+
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  const handleDeleteAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isDeletingAccount) return;
+    setDeleteError(null);
+    setDeleteStatus(null);
+    if (!deletePassword) {
+      setDeleteError(t("settings.security.passwordRequired"));
+      return;
+    }
+    setIsDeletingAccount(true);
+    try {
+      const res = await deleteAccount(deletePassword);
+      setDeletePassword("");
+      if (res.status === "deletion_pending") {
+        setDeleteStatus(t("settings.security.deletePending"));
+      }
+      onAccountDeleted?.();
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error && err.message ? err.message : t("settings.security.deleteFailed")
+      );
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingPassword) return;
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      setPasswordError(t("settings.security.passwordRequired"));
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordError(t("settings.security.passwordMinLength"));
+      return;
+    }
+    if (newPassword.length > 128) {
+      setPasswordError(t("settings.security.passwordMaxLength"));
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError(t("settings.security.passwordMismatch"));
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordError(t("settings.security.passwordReuse"));
+      return;
+    }
+
+    setIsSavingPassword(true);
+    try {
+      await changePassword(currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordSuccess(t("settings.security.passwordChanged"));
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error && err.message ? err.message : t("settings.security.passwordChangeFailed")
+      );
+    } finally {
+      setIsSavingPassword(false);
+    }
+  };
 
   useEffect(() => {
     setDisplayName(userName);
@@ -65,7 +174,7 @@ export function SettingsPage({
   const [editName, setEditName] = useState(userName);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
-  const [defaultModel, setDefaultModel] = useState("Qwen3-0.6B");
+  const [defaultModel, setDefaultModel] = useState(() => readDefaultModelPref());
   const { language: systemLang, setLanguage: setSystemLang, t } = useTranslation();
   const settingsTabs = [
     { id: "general", label: t("settings.tab.general"), icon: <Settings size={16} /> },
@@ -75,12 +184,30 @@ export function SettingsPage({
     { id: "api", label: t("settings.tab.api"), icon: <KeyRound size={16} /> },
     { id: "billing", label: t("settings.tab.billing"), icon: <CreditCard size={16} /> },
   ];
-  const [streaming, setStreaming] = useState(true);
-  const [followUps, setFollowUps] = useState(true);
+  const [streaming, setStreaming] = useState(() => readBoolPref("myai-streaming", true));
+  const [followUpsState, setFollowUpsState] = useState(() =>
+    readBoolPref("myai-follow-ups", true)
+  );
+  const followUps = followUpsProp ?? followUpsState;
+
+  const handleFollowUpsChange = (next: boolean) => {
+    setFollowUpsState(next);
+    writeBoolPref("myai-follow-ups", next);
+    onFollowUpsChange?.(next);
+  };
   const [saveHistory, setSaveHistory] = useState(() =>
     readBoolPref("myai-save-chat-history", true)
   );
-  const [citations, setCitations] = useState(false);
+  const [citationsState, setCitationsState] = useState(() =>
+    readBoolPref("myai-show-citations", false)
+  );
+  const citations = showCitationsProp ?? citationsState;
+
+  const handleCitationsChange = (next: boolean) => {
+    setCitationsState(next);
+    writeBoolPref("myai-show-citations", next);
+    onShowCitationsChange?.(next);
+  };
   const [fontSize, setFontSize] = useState<"Small" | "Default" | "Large" | "Extra Large">("Default");
   const [compactSidebarState, setCompactSidebarState] = useState(() => {
     const raw = localStorage.getItem("myai-compact-sidebar");
@@ -153,14 +280,6 @@ export function SettingsPage({
   const [shareAnalytics, setShareAnalytics] = useState(() =>
     readBoolPref("myai-privacy-share-analytics", false)
   );
-  const [apiKeys, setApiKeys] = useState([
-    { id: "1", name: "Production API Key", masked: "sk-ag •••• 3kF9", lastUsed: "2 hours ago", status: "Active" },
-    { id: "2", name: "Development Key", masked: "sk-ag •••• xN2m", lastUsed: "3 days ago", status: "Active" },
-    { id: "3", name: "CI/CD Pipeline", masked: "sk-ag •••• pQ7z", lastUsed: "14 days ago", status: "Expiring soon" },
-  ]);
-  const [webhook1, setWebhook1] = useState(true);
-  const [webhook2, setWebhook2] = useState(false);
-  const [webhook3, setWebhook3] = useState(false);
   const [themeValue, setThemeValue] = useState<string>(() => {
     const saved = localStorage.getItem("myai-theme");
     return saved === "light" ? "light" : "dark";
@@ -502,6 +621,73 @@ export function SettingsPage({
             </section>
 
             <section className="settings-section">
+              <div className="settings-group-label">{t("settings.security.changePassword")}</div>
+              <form className="settings-rows" onSubmit={handlePasswordSubmit} style={{ display: "flex", flexDirection: "column", gap: "0.75rem", padding: "1rem" }}>
+                <div>
+                  <label htmlFor="settings-current-password" className="settings-row-title" style={{ display: "block", marginBottom: "0.25rem" }}>
+                    {t("settings.security.currentPassword")}
+                  </label>
+                  <input
+                    id="settings-current-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="settings-input"
+                    style={{ width: "100%" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-new-password" className="settings-row-title" style={{ display: "block", marginBottom: "0.25rem" }}>
+                    {t("settings.security.newPassword")}
+                  </label>
+                  <input
+                    id="settings-new-password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="settings-input"
+                    style={{ width: "100%" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="settings-confirm-password" className="settings-row-title" style={{ display: "block", marginBottom: "0.25rem" }}>
+                    {t("settings.security.confirmNewPassword")}
+                  </label>
+                  <input
+                    id="settings-confirm-password"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="settings-input"
+                    style={{ width: "100%" }}
+                  />
+                </div>
+                {passwordError && (
+                  <div role="alert" className="text-xs text-red-400">
+                    {passwordError}
+                  </div>
+                )}
+                {passwordSuccess && (
+                  <div role="status" className="text-xs text-emerald-400">
+                    {passwordSuccess}
+                  </div>
+                )}
+                <div>
+                  <button
+                    type="submit"
+                    disabled={isSavingPassword}
+                    className="settings-pill-btn"
+                  >
+                    {isSavingPassword ? t("settings.security.updatingPassword") : t("settings.security.changePassword")}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <section className="settings-section">
               <div className="settings-group-label">{t("settings.privacy.linkedAccounts")}</div>
               <div className="settings-rows">
                 <div className="settings-row">
@@ -627,215 +813,105 @@ export function SettingsPage({
                 </div>
               </div>
 
-              <div className="danger-card">
-                <div>
-                  <div className="danger-title">{t("settings.privacy.deleteAccount")}</div>
-                  <div className="danger-sub">
-                    {t("settings.privacy.deleteAccountDesc")}
+              <div className="danger-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "0.75rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}>
+                  <div>
+                    <div className="danger-title">{t("settings.security.deleteAccount")}</div>
+                    <div className="danger-sub">
+                      {t("settings.security.deleteWarning")}
+                    </div>
                   </div>
+                  {!showDeleteConfirm && (
+                    <button
+                      type="button"
+                      className="danger-btn"
+                      onClick={() => {
+                        setShowDeleteConfirm(true);
+                        setDeleteError(null);
+                        setDeleteStatus(null);
+                      }}
+                    >
+                      {t("settings.security.deleteAccount")}
+                    </button>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  disabled
-                  aria-disabled="true"
-                  className="danger-btn opacity-50 cursor-not-allowed"
-                >
-                  {t("settings.privacy.deleteAccount")}
-                </button>
+                {showDeleteConfirm && (
+                  <form onSubmit={handleDeleteAccountSubmit} style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                    <label htmlFor="settings-delete-password" className="settings-row-title">
+                      {t("settings.security.currentPassword")}
+                    </label>
+                    <input
+                      id="settings-delete-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      className="settings-input"
+                      style={{ width: "100%" }}
+                    />
+                    {deleteError && (
+                      <div role="alert" className="text-xs text-red-400">
+                        {deleteError}
+                      </div>
+                    )}
+                    {deleteStatus && (
+                      <div role="status" className="text-xs text-amber-400">
+                        {deleteStatus}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: "0.5rem" }}>
+                      <button
+                        type="submit"
+                        disabled={isDeletingAccount}
+                        className="danger-btn"
+                      >
+                        {isDeletingAccount ? t("settings.security.deletingAccount") : t("settings.security.deleteConfirm")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDeletingAccount}
+                        className="settings-pill-btn"
+                        onClick={() => {
+                          setShowDeleteConfirm(false);
+                          setDeletePassword("");
+                          setDeleteError(null);
+                        }}
+                      >
+                        {t("settings.profile.cancel")}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
             </section>
           </div>
         ) : activeTab === "billing" ? (
           <div className="appearance-wrap">
             <section className="settings-section">
-              <h2>Billing &amp; Plans</h2>
+              <h2>{t("settings.billing.title")}</h2>
               <p className="settings-desc">{t("settings.billing.desc")}</p>
-
-              <div className="billing-top-grid">
-                <div className="billing-plan-card">
-                  <div>
-                    <div className="settings-row-sub">Current plan</div>
-                    <div className="billing-plan-name">Agentra Pro</div>
-                    <div className="settings-row-sub">$18/month · Renews on June 12, 2026</div>
-                  </div>
-                  <button type="button" className="privacy-link-btn">
-                    ⚙ Manage plan
-                  </button>
-                </div>
-
-                <div className="billing-usage-card">
-                  <div className="settings-row-title" style={{ marginBottom: "0.75rem" }}>
-                    Usage this month
-                  </div>
-                  <div className="usage-item">
-                    <div className="usage-label-row">
-                      <span>Tokens</span>
-                      <span>9M / 100M</span>
-                    </div>
-                    <div className="usage-track">
-                      <div className="usage-fill" style={{ width: "9%" }} />
-                    </div>
-                  </div>
-                  <div className="usage-item">
-                    <div className="usage-label-row">
-                      <span>AI Agents</span>
-                      <span>28 / 50</span>
-                    </div>
-                    <div className="usage-track">
-                      <div className="usage-fill" style={{ width: "56%" }} />
-                    </div>
-                  </div>
-                  <div className="usage-item">
-                    <div className="usage-label-row">
-                      <span>Storage</span>
-                      <span>2.4GB / 10GB</span>
-                    </div>
-                    <div className="usage-track">
-                      <div className="usage-fill" style={{ width: "24%" }} />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            <section className="settings-section">
-              <div className="settings-group-label">Payment method</div>
-              <div className="twofa-card">
-                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-                  <span className="visa-badge">VISA</span>
-                  <div>
-                    <div className="settings-row-title">•••• •••• •••• 4242</div>
-                    <div className="settings-row-sub">Expires 09/27</div>
-                  </div>
-                </div>
-                <button type="button" className="settings-pill-btn">
-                  Replace
-                </button>
-              </div>
-            </section>
-
-            <section className="settings-section">
-              <div className="settings-group-label">Billing history</div>
               <div className="settings-rows">
-                {[1, 2, 3].map((row) => (
-                  <div key={row} className="settings-row">
-                    <span className="settings-row-sub">May 12, 2026</span>
-                    <span className="settings-row-title">Agentra Pro</span>
-                    <span className="settings-row-title">$18.00</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                      <span className="badge-green">Paid</span>
-                      <button type="button" className="settings-pill-btn">
-                        ↓ Download PDF
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                <div className="settings-row">
+                  <div className="settings-row-sub">{t("settings.billing.unavailable")}</div>
+                </div>
               </div>
             </section>
           </div>
         ) : activeTab === "api" ? (
           <div className="appearance-wrap">
             <section className="settings-section">
-              <h2>API Keys</h2>
-              <p className="settings-desc">
-                Manage API keys to connect Agentra to your tools and workflows.
-              </p>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
-                <div className="settings-group-label" style={{ marginBottom: 0 }}>Active keys</div>
-                <button
-                  type="button"
-                  className="privacy-link-btn"
-                  onClick={() =>
-                    setApiKeys((prev) => [
-                      ...prev,
-                      {
-                        id: String(Date.now()),
-                        name: `API Key ${prev.length + 1}`,
-                        masked: "sk-ag •••• 9kL2",
-                        lastUsed: "Just now",
-                        status: "Active",
-                      },
-                    ])
-                  }
-                >
-                  + Create new key
-                </button>
-              </div>
-
-              <div className="settings-rows">
-                {apiKeys.map((k) => (
-                  <div key={k.id} className="settings-row">
-                    <div>
-                      <div className="settings-row-title">{k.name}</div>
-                      <div className="settings-row-sub">
-                        {k.masked} · Last used {k.lastUsed}
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                      <span className={k.status === "Active" ? "badge-green" : "badge-red"}>
-                        {k.status}
-                      </span>
-                      <button
-                        type="button"
-                        className="settings-pill-btn"
-                        onClick={() => setApiKeys((prev) => prev.filter((item) => item.id !== k.id))}
-                      >
-                        Revoke
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="settings-section">
-              <div className="settings-group-label">Webhooks</div>
+              <h2>{t("settings.api.title")}</h2>
               <div className="settings-rows">
                 <div className="settings-row">
-                  <div>
-                    <div className="settings-row-title">Streaming Responses</div>
-                    <div className="settings-row-sub">
-                      Show AI responses as they generate, word by word.
-                    </div>
-                  </div>
-                  <LiquidToggle ariaLabel="Webhook 1" checked={webhook1} onChange={setWebhook1} />
-                </div>
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-row-title">Task Completion Events</div>
-                    <div className="settings-row-sub">
-                      Trigger webhook when an agent task completes.
-                    </div>
-                  </div>
-                  <LiquidToggle ariaLabel="Webhook 2" checked={webhook2} onChange={setWebhook2} />
-                </div>
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-row-title">Error Alerts</div>
-                    <div className="settings-row-sub">
-                      Notify endpoint on failed API requests.
-                    </div>
-                  </div>
-                  <LiquidToggle ariaLabel="Webhook 3" checked={webhook3} onChange={setWebhook3} />
+                  <div className="settings-row-sub">{t("settings.api.unavailable")}</div>
                 </div>
               </div>
             </section>
-
             <section className="settings-section">
-              <div className="settings-group-label">Rate limits</div>
+              <div className="settings-group-label">{t("settings.webhooks.title")}</div>
               <div className="settings-rows">
                 <div className="settings-row">
-                  <span className="settings-row-title">Requests per minute</span>
-                  <span className="profile-badge">60 RPM</span>
-                </div>
-                <div className="settings-row">
-                  <span className="settings-row-title">Requests per day</span>
-                  <span className="profile-badge">10,000 RPD</span>
-                </div>
-                <div className="settings-row">
-                  <span className="settings-row-title">Max tokens per request</span>
-                  <span className="profile-badge">128,000 tokens</span>
+                  <div className="settings-row-sub">{t("settings.webhooks.unavailable")}</div>
                 </div>
               </div>
             </section>
@@ -977,8 +1053,23 @@ export function SettingsPage({
               </div>
               <select
                 className="settings-select"
+                aria-label={t("settings.model.label")}
                 value={defaultModel}
-                onChange={(e) => setDefaultModel(e.target.value)}
+                onChange={(e) => {
+                  const next = (ALLOWED_DEFAULT_MODELS as readonly string[]).includes(
+                    e.target.value
+                  )
+                    ? e.target.value
+                    : "Qwen3-0.6B";
+                  setDefaultModel(next);
+                  try {
+                    if (typeof localStorage !== "undefined") {
+                      localStorage.setItem(DEFAULT_MODEL_KEY, next);
+                    }
+                  } catch {
+                    // Ignore storage errors so in-memory state remains responsive
+                  }
+                }}
               >
                 <option value="Qwen3-0.6B">Qwen3-0.6B</option>
               </select>
@@ -1015,7 +1106,10 @@ export function SettingsPage({
               <LiquidToggle
                 ariaLabel={t("settings.streaming.label")}
                 checked={streaming}
-                onChange={setStreaming}
+                onChange={(next) => {
+                  setStreaming(next);
+                  writeBoolPref("myai-streaming", next);
+                }}
               />
             </div>
 
@@ -1029,7 +1123,7 @@ export function SettingsPage({
               <LiquidToggle
                 ariaLabel={t("settings.followUps.label")}
                 checked={followUps}
-                onChange={setFollowUps}
+                onChange={handleFollowUpsChange}
               />
             </div>
 
@@ -1043,7 +1137,7 @@ export function SettingsPage({
               <LiquidToggle
                 ariaLabel={t("settings.citations.label")}
                 checked={citations}
-                onChange={setCitations}
+                onChange={handleCitationsChange}
               />
             </div>
           </div>

@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.app.config.settings import PROJECT_ROOT, get_settings
@@ -29,10 +29,30 @@ def resolve_database_url(configured_url: str = "") -> str:
 
 DATABASE_URL = resolve_database_url(get_settings().database_url)
 
+def configure_sqlite_pragmas(target_engine) -> None:
+    """Attach SQLite reliability pragmas on connect.
+
+    Note: PRAGMA foreign_keys is intentionally left OFF because existing data
+    contains legacy FK violations; cascades are enforced manually in application
+    cleanup (e.g., cleanup_user_account).
+    """
+
+    @event.listens_for(target_engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
+
+
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False},
 )
+configure_sqlite_pragmas(engine)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
@@ -41,46 +61,10 @@ class Base(DeclarativeBase):
 
 
 def init_db() -> None:
-    """Create all database tables and safely migrate missing columns."""
-    from sqlalchemy import text
-    from backend.app.database import models  # noqa: F401
+    """Ensure the database schema is migrated to Alembic head."""
+    from backend.app.database.migrate import ensure_migrated
 
-    Base.metadata.create_all(bind=engine)
-    with engine.begin() as conn:
-        cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
-        }
-        if "email" not in cols:
-            conn.execute(text("ALTER TABLE users ADD COLUMN email VARCHAR(255)"))
-        if "password_hash" not in cols:
-            conn.execute(text("ALTER TABLE users ADD COLUMN password_hash TEXT DEFAULT '' NOT NULL"))
-        if "role" not in cols:
-            conn.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR(32) DEFAULT 'user' NOT NULL"))
-        if "is_active" not in cols:
-            conn.execute(text("ALTER TABLE users ADD COLUMN is_active BOOLEAN DEFAULT 1 NOT NULL"))
-        conv_cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(conversations)")).fetchall()
-        }
-        if "pinned" not in conv_cols:
-            conn.execute(
-                text("ALTER TABLE conversations ADD COLUMN pinned BOOLEAN DEFAULT 0 NOT NULL")
-            )
-        msg_cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(messages)")).fetchall()
-        }
-        if "sources_json" not in msg_cols:
-            conn.execute(text("ALTER TABLE messages ADD COLUMN sources_json TEXT"))
-        if "rag_used" not in msg_cols:
-            conn.execute(text("ALTER TABLE messages ADD COLUMN rag_used BOOLEAN"))
-        if "web_search_used" not in msg_cols:
-            conn.execute(text("ALTER TABLE messages ADD COLUMN web_search_used BOOLEAN"))
-        if "rag_mode" not in msg_cols:
-            conn.execute(text("ALTER TABLE messages ADD COLUMN rag_mode VARCHAR(32)"))
-        if "rating" not in msg_cols:
-            conn.execute(text("ALTER TABLE messages ADD COLUMN rating VARCHAR(16)"))
+    ensure_migrated(engine, auto_migrate=get_settings().auto_migrate)
 
 
 def get_db() -> Generator[Session, None, None]:

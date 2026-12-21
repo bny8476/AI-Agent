@@ -19,6 +19,7 @@ def isolated_test_database(tmp_path_factory: pytest.TempPathFactory):
         f"sqlite:///{db_file.as_posix()}",
         connect_args={"check_same_thread": False},
     )
+    db_conn.configure_sqlite_pragmas(test_engine)
     orig_engine = db_conn.engine
     db_conn.engine = test_engine
     db_conn.SessionLocal.configure(bind=test_engine)

@@ -104,7 +104,7 @@ jobs:
           fetch-depth: 0
       - name: Check no tracked sensitive files
         run: |
-          BAD=$(git ls-files | grep -E '(^|/)\.env(\..+)?$|\.db$|\.bak$|(^|/)chroma/|MyCodeAI_backups/' | grep -v '\.env\.example$' || true)
+          BAD=$(git ls-files | grep -E '(^|/)\.env(\..+)?$|\.db$|\.db-wal$|\.db-shm$|\.bak$|(^|/)chroma/|(^|/)data/backups/|MyCodeAI_backups/' | grep -v '\.env\.example$' || true)
           if [ -n "$BAD" ]; then echo "$BAD"; echo "ERROR: sensitive files tracked"; exit 1; fi
       - name: Secret scan (post-e33f4ed baseline & working tree)
         run: |

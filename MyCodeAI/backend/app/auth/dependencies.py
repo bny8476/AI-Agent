@@ -44,8 +44,15 @@ def get_current_user(
             detail="Invalid authentication token",
         ) from exc
 
+    tv = payload.get("tv")
+    if isinstance(tv, bool) or not isinstance(tv, int) or tv < 1:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token",
+        )
+
     user = db.query(User).filter(User.user_id == user_id, User.is_active.is_(True)).first()
-    if user is None:
+    if user is None or user.token_version != tv:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",

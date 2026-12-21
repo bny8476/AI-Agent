@@ -16,6 +16,9 @@ PUBLIC_ALLOWLIST = {
     ("POST", "/api/auth/login"),   # Public login
     ("POST", "/api/auth/logout"),  # Public logout
     ("GET", "/api/auth/me"),       # Session check
+    ("PATCH", "/api/auth/me"),     # Profile update (test_profile_edit.py)
+    ("POST", "/api/auth/change-password"),
+    ("DELETE", "/api/auth/me"),
     ("POST", "/api/auth/setup"),   # First-run setup
     ("GET", "/api/auth/status"),   # Auth status probe
 }

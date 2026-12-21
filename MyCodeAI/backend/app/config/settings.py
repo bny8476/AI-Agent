@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     app_name: str = "MyCodeAI"
     app_env: str = "development"
     log_level: str = "INFO"
+    auto_migrate: bool = True
+    pre_migrate_backup_keep: int = 5
     backend_host: str = "127.0.0.1"
     allowed_hosts: str = "localhost,127.0.0.1,[::1]"
     backend_port: int = 8000

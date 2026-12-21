@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from backend.app.database.models import Conversation, Message
+from backend.app.database.models import Conversation, Message, MessageBranch
 
 
 class ChatRepository:
@@ -80,6 +80,16 @@ class ChatRepository:
         conv = self.get_conversation(conversation_id, user_id=user_id)
         if conv is None:
             return False
+        msg_ids = [
+            row[0]
+            for row in self._db.query(Message.message_id)
+            .filter(Message.conversation_id == conversation_id)
+            .all()
+        ]
+        if msg_ids:
+            self._db.query(MessageBranch).filter(MessageBranch.message_id.in_(msg_ids)).delete(
+                synchronize_session=False
+            )
         self._db.delete(conv)
         self._db.commit()
         return True
@@ -171,6 +181,11 @@ class ChatRepository:
             return None, "not_user"
         try:
             target.content = content
+            later_ids = [later.message_id for later in ordered[target_idx + 1 :]]
+            if later_ids:
+                self._db.query(MessageBranch).filter(
+                    MessageBranch.message_id.in_(later_ids)
+                ).delete(synchronize_session=False)
             for later in ordered[target_idx + 1 :]:
                 self._db.delete(later)
             conv.updated_at = datetime.now(timezone.utc)

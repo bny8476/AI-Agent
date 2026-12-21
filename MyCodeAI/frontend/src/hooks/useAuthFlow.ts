@@ -33,11 +33,8 @@ export function useAuthFlow() {
       return;
     }
     let active = true;
-    const token =
-      typeof localStorage !== "undefined" ? localStorage.getItem("mycodeai_token") : null;
     fetch("/api/auth/me", {
       credentials: "include",
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {

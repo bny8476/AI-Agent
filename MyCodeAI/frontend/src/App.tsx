@@ -46,6 +46,7 @@ import { Project } from "./types/project";
 import { MarkdownRenderer } from "./components/Chat/MarkdownRenderer";
 import { MessageActions } from "./components/ui/message-actions";
 import { SourcesPanel } from "./components/ui/sources-panel";
+import { generateFollowUpSuggestions } from "./utils/followUpSuggestions";
 import { StreamingText } from "./components/ui/streaming-text";
 import { ThinkingIndicator } from "./components/ui/thinking-indicator";
 import type { CodexMessage } from "./components/CodexIDE/CodexWorkspace";
@@ -378,6 +379,20 @@ export default function App() {
   const [showSidebarLabels, setShowSidebarLabels] = useState(() => {
     const raw = localStorage.getItem("myai-show-sidebar-labels");
     return raw === "false" ? false : true;
+  });
+  const [showCitations, setShowCitations] = useState(() => {
+    try {
+      return localStorage.getItem("myai-show-citations") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [followUps, setFollowUps] = useState(() => {
+    try {
+      return localStorage.getItem("myai-follow-ups") !== "false";
+    } catch {
+      return true;
+    }
   });
 
   useEffect(() => {
@@ -2161,6 +2176,10 @@ setSelectedProjectId(projectIdByName[project] ?? null);
           onCompactSidebarChange={setCompactSidebar}
           showSidebarLabels={showSidebarLabels}
           onShowSidebarLabelsChange={setShowSidebarLabels}
+          showCitations={showCitations}
+          onShowCitationsChange={setShowCitations}
+          followUps={followUps}
+          onFollowUpsChange={setFollowUps}
           onClose={() => setShowSettings(false)}
         />
             </Suspense>
@@ -2522,11 +2541,40 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                           </div>
                         )}
 
-                        <SourcesPanel
-                          sources={msg.sources}
-                          ragUsed={msg.ragUsed}
-                          ragError={msg.ragError}
-                        />
+                        {showCitations && (
+                          <SourcesPanel
+                            sources={msg.sources}
+                            ragUsed={msg.ragUsed}
+                            ragError={msg.ragError}
+                          />
+                        )}
+
+                        {followUps &&
+                          msg.id === messages[messages.length - 1]?.id &&
+                          chatStatus !== "sending" &&
+                          chatStatus !== "receiving" &&
+                          (() => {
+                            const followUpList = generateFollowUpSuggestions({
+                              content: msg.content,
+                              ragUsed: msg.ragUsed,
+                              sources: msg.sources,
+                            });
+                            if (followUpList.length === 0) return null;
+                            return (
+                              <div className="flex flex-wrap gap-2 pt-2" aria-label="Suggested follow-ups">
+                                {followUpList.map((suggestion) => (
+                                  <button
+                                    key={suggestion}
+                                    type="button"
+                                    onClick={() => setInputValue(suggestion)}
+                                    className="rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.02] dark:bg-white/[0.04] px-3 py-1.5 text-[12px] font-medium text-[#374151] dark:text-[#d4d4d8] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] hover:text-[#0d0d0d] dark:hover:text-white transition-colors cursor-pointer text-left"
+                                  >
+                                    {suggestion}
+                                  </button>
+                                ))}
+                              </div>
+                            );
+                          })()}
 
                         {msg.editProposals && msg.editProposals.length > 0 && (
                           <div className="rounded-[12px] border border-[#e5e5e5] dark:border-[#2e2e36] bg-white dark:bg-[#16161a] p-3 space-y-2.5 text-[12.5px]">

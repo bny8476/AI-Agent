@@ -1,5 +1,5 @@
 import { Dispatch, MutableRefObject, SetStateAction, useCallback } from "react";
-import { sendChatMessageStream, StreamMetaEvent } from "../services/api";
+import { sendChatMessage, sendChatMessageStream, StreamMetaEvent } from "../services/api";
 import { notifyResponseReady } from "../utils/responseNotification";
 import { isSaveChatHistoryEnabled, saveConversationMessage } from "../services/conversations";
 
@@ -20,6 +20,15 @@ export interface UseChatTurnOptions<TMessage extends { id: string; role: string;
   setChatError: Dispatch<SetStateAction<string | null>>;
   setChatStatus: Dispatch<SetStateAction<"idle" | "sending" | "receiving" | "completed" | "error">>;
   setMessages: Dispatch<SetStateAction<TMessage[]>>;
+}
+
+export function isStreamingEnabled(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    return localStorage.getItem("myai-streaming") !== "false";
+  } catch {
+    return true;
+  }
 }
 
 export function useChatTurn<TMessage extends { id: string; role: string; content: string }>({
@@ -49,55 +58,101 @@ export function useChatTurn<TMessage extends { id: string; role: string; content
       let finalModel = params.model || "Qwen3-0.6B";
 
       try {
-        await sendChatMessageStream(
-          {
-            message: params.prompt,
-            history: params.history,
-            rag_mode: ragMode,
-            rag_document_id:
-              ragMode === "documents" || ragMode === "all" ? ragDocumentId : null,
-            project_id:
-              ragMode === "code" || ragMode === "all" ? ragProjectId : null,
-            web_search: Boolean(params.webSearch),
-          },
-          {
-            onMeta: (meta) => {
-              if (activeRequestIdRef.current !== requestId) return;
-              streamMeta = meta;
-              if (meta.model) finalModel = meta.model;
+        if (isStreamingEnabled()) {
+          await sendChatMessageStream(
+            {
+              message: params.prompt,
+              history: params.history,
+              rag_mode: ragMode,
+              rag_document_id:
+                ragMode === "documents" || ragMode === "all" ? ragDocumentId : null,
+              project_id:
+                ragMode === "code" || ragMode === "all" ? ragProjectId : null,
+              web_search: Boolean(params.webSearch),
             },
-            onDelta: (delta) => {
-              if (activeRequestIdRef.current !== requestId) return;
-              fullReply += delta;
-              if (!addedAssistant) {
-                addedAssistant = true;
-                setChatStatus("receiving");
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: assistantId,
-                    role: "assistant",
-                    content: fullReply,
-                    model: finalModel,
-                    sources: streamMeta.web_search_used ? streamMeta.sources : undefined,
-                    webSearchError: streamMeta.web_search_error ?? undefined,
-                    ragUsed: streamMeta.rag_used,
-                    ragError: streamMeta.rag_error ?? undefined,
-                    createdAt: new Date().toISOString(),
-                  } as unknown as TMessage,
-                ]);
-              } else {
-                setMessages((prev) =>
-                  prev.map((m) => (m.id === assistantId ? { ...m, content: fullReply } : m))
-                );
-              }
+            {
+              onMeta: (meta) => {
+                if (activeRequestIdRef.current !== requestId) return;
+                streamMeta = meta;
+                if (meta.model) finalModel = meta.model;
+              },
+              onDelta: (delta) => {
+                if (activeRequestIdRef.current !== requestId) return;
+                fullReply += delta;
+                if (!addedAssistant) {
+                  addedAssistant = true;
+                  setChatStatus("receiving");
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: assistantId,
+                      role: "assistant",
+                      content: fullReply,
+                      model: finalModel,
+                      sources: streamMeta.web_search_used ? streamMeta.sources : undefined,
+                      webSearchError: streamMeta.web_search_error ?? undefined,
+                      ragUsed: streamMeta.rag_used,
+                      ragError: streamMeta.rag_error ?? undefined,
+                      createdAt: new Date().toISOString(),
+                    } as unknown as TMessage,
+                  ]);
+                } else {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === assistantId ? { ...m, content: fullReply } : m))
+                  );
+                }
+              },
+              onDone: (info) => {
+                if (info.model) finalModel = info.model;
+              },
             },
-            onDone: (info) => {
-              if (info.model) finalModel = info.model;
+            controller.signal
+          );
+        } else {
+          const res = await sendChatMessage(
+            {
+              message: params.prompt,
+              mode: "chat",
+              history: params.history,
+              rag_mode: ragMode,
+              rag_document_id:
+                ragMode === "documents" || ragMode === "all" ? ragDocumentId : null,
+              project_id:
+                ragMode === "code" || ragMode === "all" ? ragProjectId : null,
+              web_search: Boolean(params.webSearch),
             },
-          },
-          controller.signal
-        );
+            controller.signal
+          );
+          if (activeRequestIdRef.current !== requestId) return;
+          fullReply = res.reply || "";
+          if (res.model) finalModel = res.model;
+          streamMeta = {
+            model: res.model,
+            sources: res.sources,
+            rag_used: res.rag_used,
+            web_search_used: res.web_search_used,
+            web_search_error: res.web_search_error,
+            rag_error: res.rag_error,
+          };
+          if (fullReply) {
+            addedAssistant = true;
+            setChatStatus("receiving");
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: assistantId,
+                role: "assistant",
+                content: fullReply,
+                model: finalModel,
+                sources: streamMeta.web_search_used ? streamMeta.sources : undefined,
+                webSearchError: streamMeta.web_search_error ?? undefined,
+                ragUsed: streamMeta.rag_used,
+                ragError: streamMeta.rag_error ?? undefined,
+                createdAt: new Date().toISOString(),
+              } as unknown as TMessage,
+            ]);
+          }
+        }
 
         if (activeRequestIdRef.current !== requestId) return;
 

@@ -93,10 +93,11 @@ describe("Active Sessions & Delete Account UI", () => {
       screen.getByText("Session management is not available in this local-first build.")
     ).toBeTruthy();
 
-    const deleteBtn = screen.getByRole("button", { name: "Delete account" }) as HTMLButtonElement;
-    expect(deleteBtn.disabled).toBe(true);
-    expect(deleteBtn.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByText("Account deletion is not currently supported.")).toBeTruthy();
+    const deleteBtn = screen.getByRole("button", { name: "Delete Account" }) as HTMLButtonElement;
+    expect(deleteBtn.disabled).toBe(false);
+    expect(
+      screen.getByText("Permanently delete your account and all associated data. This action cannot be undone.")
+    ).toBeTruthy();
   });
 });
 
@@ -144,5 +145,31 @@ describe("Step 3.6.4.1 Settings accessibility", () => {
     expect(screen.getByRole("switch", { name: "Save Chat History" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Use conversation data to improve AI" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Share analytics" })).toBeTruthy();
+  });
+});
+
+describe("Step 5.3 API Keys, Webhooks, and Billing UI clarification", () => {
+  it("shows unavailable notices and omits mock billing/key/webhook controls", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage userName="Alice" onClose={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: /api keys/i }));
+    expect(
+      screen.getByText(
+        "Secure API key management is not currently supported in this local-first build."
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Webhook delivery infrastructure is not currently available.")
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /billing/i }));
+    expect(
+      screen.getByText(
+        "Billing and subscription management is not available in this local-first build."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/\$18\/month/i)).toBeNull();
+    expect(screen.queryByText(/June 12, 2026/i)).toBeNull();
   });
 });

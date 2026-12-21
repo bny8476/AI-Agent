@@ -5,7 +5,6 @@ import { SettingsPage } from "../components/Settings/SettingsPage";
 describe("SettingsPage Profile Edit", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    localStorage.setItem("mycodeai_token", "test-jwt-token");
   });
 
   it("opens edit form prepopulated, cancels without saving, and validates empty input", () => {
