@@ -38,6 +38,7 @@ import {
 import { RagMode, WebSearchSource } from "./types/chat";
 import {
   deleteRagDocument,
+  indexRagProject,
   listRagDocuments,
   RagDocumentMetadata,
   uploadRagDocument,
@@ -455,6 +456,13 @@ export default function App() {
       // Preserve chat experience if list refresh fails
     }
     setRagDocumentId(uploaded.document_id);
+  };
+
+  const handleIndexRagProject = async (projectId: string) => {
+    if (!ragProjects.some((proj) => proj.project_id === projectId)) {
+      throw new Error("Project not found.");
+    }
+    await indexRagProject(projectId);
   };
 
   const handleDeleteRagDocument = async (documentId: string) => {
@@ -2795,6 +2803,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
                       ragDocuments={ragDocuments}
                       ragProjects={ragProjects}
                       onUploadRagDocument={handleUploadRagDocument}
+                      onIndexRagProject={handleIndexRagProject}
                       onDeleteRagDocument={handleDeleteRagDocument}
                       externalValue={inputValue}
                       onExternalValueConsumed={() => setInputValue("")}
@@ -3072,6 +3081,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             ragDocuments={ragDocuments}
             ragProjects={ragProjects}
             onUploadRagDocument={handleUploadRagDocument}
+                      onIndexRagProject={handleIndexRagProject}
             onDeleteRagDocument={handleDeleteRagDocument}
             externalValue={inputValue}
             onExternalValueConsumed={() => setInputValue("")}

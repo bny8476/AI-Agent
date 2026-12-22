@@ -10,13 +10,17 @@ DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "mycodeai.db"
 
 
 def resolve_database_url(configured_url: str = "") -> str:
-    """Resolve and validate the configured SQLite database URL."""
+    """Resolve and validate the configured SQLite or PostgreSQL database URL."""
     raw = (configured_url or "").strip()
     if not raw:
         DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+    if raw.startswith("postgresql+psycopg://"):
+        return raw
     if not raw.startswith("sqlite:///"):
-        raise ValueError("Unsupported DATABASE_URL scheme; only sqlite:/// is supported.")
+        raise ValueError(
+            "Unsupported DATABASE_URL scheme; use sqlite:/// or postgresql+psycopg://."
+        )
     db_part = raw[len("sqlite:///"):]
     if db_part == ":memory:":
         return raw
@@ -48,11 +52,22 @@ def configure_sqlite_pragmas(target_engine) -> None:
             cursor.close()
 
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False},
-)
-configure_sqlite_pragmas(engine)
+def create_dialect_engine(database_url: str):
+    """Create a SQLAlchemy engine configured for SQLite or PostgreSQL."""
+    if database_url.startswith("sqlite:///"):
+        eng = create_engine(
+            database_url,
+            connect_args={"check_same_thread": False},
+        )
+        configure_sqlite_pragmas(eng)
+        return eng
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+    )
+
+
+engine = create_dialect_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

@@ -33,6 +33,14 @@ export interface RagDocumentDeleteResponse {
   chunks_deleted: number;
 }
 
+export interface RagProjectIndexResponse {
+  project_id: string;
+  version_id: string;
+  chunks_indexed: number;
+  chunks_deleted: number;
+  stale_cleanup_failed: boolean;
+}
+
 async function parseErrorDetail(res: Response, fallback: string): Promise<string> {
   try {
     const body = (await res.json()) as { detail?: string };
@@ -82,4 +90,17 @@ export async function deleteRagDocument(documentId: string): Promise<RagDocument
     throw new Error(detail);
   }
   return res.json() as Promise<RagDocumentDeleteResponse>;
+}
+
+export async function indexRagProject(projectId: string): Promise<RagProjectIndexResponse> {
+  const res = await fetch(`${API_BASE}/rag/projects/${encodeURIComponent(projectId)}/index`, {
+    method: "POST",
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    const detail = await parseErrorDetail(res, `Failed to index RAG project (${res.status})`);
+    throw new Error(detail);
+  }
+  return res.json() as Promise<RagProjectIndexResponse>;
 }

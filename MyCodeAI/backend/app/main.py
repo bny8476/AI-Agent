@@ -1,5 +1,7 @@
+import asyncio
 import hmac
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -10,6 +12,7 @@ from fastapi.responses import JSONResponse
 from backend.app.api.routes.chat import router as chat_router
 from backend.app.api.routes.codex import router as codex_router
 from backend.app.api.routes.conversations import router as conversations_router
+from backend.app.api.routes.health import router as health_router
 from backend.app.api.routes.projects import router as projects_router
 from backend.app.api.routes.rag import router as rag_router
 from backend.app.api.routes.search import router as search_router
@@ -53,10 +56,42 @@ def create_app() -> FastAPI:
             ProjectRepository(db).migrate_from_json(legacy_json, default_owner_id="local-user")
         finally:
             db.close()
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI):
+        app_settings = get_settings()
+        fastapi_app.state.redis = None
+        if app_settings.redis_enabled:
+            try:
+                import redis.asyncio as aioredis
+            except ImportError as exc:
+                raise RuntimeError(
+                    "REDIS_ENABLED=true requires the 'redis' package to be installed."
+                ) from exc
+            client = aioredis.from_url(
+                app_settings.redis_url,
+                encoding="utf-8",
+                decode_responses=True,
+                socket_connect_timeout=2.0,
+                socket_timeout=2.0,
+            )
+            try:
+                await asyncio.wait_for(client.ping(), timeout=2.0)
+            except Exception as exc:
+                await client.aclose()
+                raise RuntimeError("Failed to connect to Redis during startup.") from exc
+            fastapi_app.state.redis = client
+        try:
+            yield
+        finally:
+            if fastapi_app.state.redis is not None:
+                await fastapi_app.state.redis.aclose()
+                fastapi_app.state.redis = None
+
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
         description="MyCodeAI — Codebase-Aware AI Coding Agent (Phase 1)",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -108,6 +143,7 @@ def create_app() -> FastAPI:
         return response
 
     app.include_router(auth_router)
+    app.include_router(health_router)
     app.include_router(chat_router)
     app.include_router(codex_router)
     app.include_router(conversations_router)

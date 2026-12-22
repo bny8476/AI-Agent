@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional
 
 import chromadb
 
+from backend.app.config.settings import get_settings
+
 DOCUMENTS_COLLECTION = "rag_documents"
 CODE_COLLECTION = "rag_code"
 ALLOWED_COLLECTIONS = {DOCUMENTS_COLLECTION, CODE_COLLECTION}
@@ -123,11 +125,28 @@ class VectorStore(ABC):
 class ChromaVectorStore(VectorStore):
     """Persistent ChromaDB vector store with strict user/project isolation."""
 
-    def __init__(self, persist_dir: str | Path) -> None:
-        self._persist_dir = Path(persist_dir)
-        self._persist_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, persist_dir: str | Path | None = None) -> None:
         try:
-            self._client = chromadb.PersistentClient(path=str(self._persist_dir))
+            if persist_dir is not None:
+                self._persist_dir = Path(persist_dir)
+                self._persist_dir.mkdir(parents=True, exist_ok=True)
+                self._client = chromadb.PersistentClient(path=str(self._persist_dir))
+            else:
+                settings = get_settings()
+                if settings.chroma_mode == "server":
+                    token = settings.chroma_auth_token.strip()
+                    headers = {"Authorization": f"Bearer {token}"} if token else None
+                    self._client = chromadb.HttpClient(
+                        host=settings.chroma_host,
+                        port=settings.chroma_port,
+                        ssl=settings.chroma_ssl,
+                        headers=headers,
+                    )
+                else:
+                    self._persist_dir = Path(settings.rag_chroma_dir)
+                    self._persist_dir.mkdir(parents=True, exist_ok=True)
+                    self._client = chromadb.PersistentClient(path=str(self._persist_dir))
+
             self._collections = {
                 name: self._client.get_or_create_collection(
                     name=name,

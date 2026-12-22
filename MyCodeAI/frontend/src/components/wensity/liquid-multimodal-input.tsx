@@ -13,6 +13,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import type { RagMode } from "../../types/chat";
+import { useTranslation } from "../../i18n/useTranslation";
 import type { RagDocumentMetadata } from "../../services/rag";
 import type { Project } from "../../types/project";
 import { TypingIndicator } from "../ui/typing-indicator";
@@ -53,6 +54,7 @@ export interface LiquidMultimodalInputProps {
   ragDocuments?: RagDocumentMetadata[];
   ragProjects?: Project[];
   onUploadRagDocument?: (file: File) => Promise<void>;
+  onIndexRagProject?: (projectId: string) => Promise<void>;
   onDeleteRagDocument?: (documentId: string) => Promise<void>;
   /** Whether the agent is currently generating a response */
   isGenerating?: boolean;
@@ -112,16 +114,78 @@ export function LiquidMultimodalInput({
   onRagProjectIdChange,
   ragDocuments = [],
   ragProjects = [],
+  onUploadRagDocument,
+  onIndexRagProject,
   isGenerating = false,
   onStop,
   clearSignal = 0,
 }: LiquidMultimodalInputProps) {
+  const { t } = useTranslation();
   const [value, setValue] = React.useState("");
   const [files, setFiles] = React.useState<AttachedFile[]>([]);
   const [fileError, setFileError] = React.useState<string | null>(null);
   const [dragOver, setDragOver] = React.useState(false);
   const [model, setModel] = React.useState<LiquidModel>(defaultModel);
   const [webSearch, setWebSearch] = React.useState(false);
+  const ragUploadInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [isUploadingRagDoc, setIsUploadingRagDoc] = React.useState(false);
+  const [ragUploadStatus, setRagUploadStatus] = React.useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const handleRagDocFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !onUploadRagDocument || isUploadingRagDoc) return;
+    const ext = file.name.includes(".") ? `.${file.name.split(".").pop()?.toLowerCase()}` : "";
+    const allowed = new Set([".pdf", ".txt", ".md", ".docx", ".csv", ".json", ".html", ".htm"]);
+    if (!allowed.has(ext)) {
+      setRagUploadStatus({ kind: "error", message: t("composer.uploadDocUnsupported") });
+      return;
+    }
+    setIsUploadingRagDoc(true);
+    setRagUploadStatus(null);
+    try {
+      await onUploadRagDocument(file);
+      setRagUploadStatus({ kind: "success", message: t("composer.uploadDocSuccess") });
+    } catch {
+      setRagUploadStatus({ kind: "error", message: t("composer.uploadDocFailed") });
+    } finally {
+      setIsUploadingRagDoc(false);
+    }
+  };
+
+  const [isIndexingRagCode, setIsIndexingRagCode] = React.useState(false);
+  const [ragIndexStatus, setRagIndexStatus] = React.useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
+  const activeRagProjectIdRef = React.useRef<string | null>(ragProjectId);
+
+  React.useEffect(() => {
+    activeRagProjectIdRef.current = ragProjectId;
+    setRagIndexStatus(null);
+  }, [ragProjectId]);
+
+  const handleIndexRagCode = async () => {
+    if (!ragProjectId || !onIndexRagProject || isIndexingRagCode) return;
+    const targetProjectId = ragProjectId;
+    setIsIndexingRagCode(true);
+    setRagIndexStatus(null);
+    try {
+      await onIndexRagProject(targetProjectId);
+      if (activeRagProjectIdRef.current === targetProjectId) {
+        setRagIndexStatus({ kind: "success", message: t("composer.indexCodeSuccess") });
+      }
+    } catch {
+      if (activeRagProjectIdRef.current === targetProjectId) {
+        setRagIndexStatus({ kind: "error", message: t("composer.indexCodeFailed") });
+      }
+    } finally {
+      setIsIndexingRagCode(false);
+    }
+  };
   const [ragOpen, setRagOpen] = React.useState(false);
   const [ragPos, setRagPos] = React.useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const ragBtnRef = React.useRef<HTMLButtonElement>(null);
@@ -555,19 +619,72 @@ export function LiquidMultimodalInput({
                     )}
 
                   {(ragMode === "documents" || ragMode === "all") && onRagDocumentIdChange && (
-                    <select
-                      aria-label="RAG document scope"
-                      value={ragDocumentId ?? ""}
-                      onChange={(e) => onRagDocumentIdChange(e.target.value || null)}
-                      className="h-7 max-w-[130px] truncate rounded-full border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.06] px-2 text-[11px] text-black/75 dark:text-white/85 outline-none cursor-pointer"
-                    >
-                      <option value="">All docs</option>
-                      {ragDocuments.map((doc) => (
-                        <option key={doc.document_id} value={doc.document_id}>
-                          {doc.filename}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        aria-label="RAG document scope"
+                        value={ragDocumentId ?? ""}
+                        onChange={(e) => onRagDocumentIdChange(e.target.value || null)}
+                        className="h-7 max-w-[130px] truncate rounded-full border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.06] px-2 text-[11px] text-black/75 dark:text-white/85 outline-none cursor-pointer"
+                      >
+                        <option value="" className="bg-white text-black dark:bg-[#141418] dark:text-white">All docs</option>
+                        {ragDocuments.map((doc) => (
+                          <option
+                            key={doc.document_id}
+                            value={doc.document_id}
+                            hidden={doc.document_id === ragDocumentId}
+                            className="bg-white text-black dark:bg-[#141418] dark:text-white"
+                          >
+                            {doc.filename}
+                          </option>
+                        ))}
+                      </select>
+                      {Boolean(ragDocumentId) && (
+                        <button
+                          type="button"
+                          onClick={() => onRagDocumentIdChange(null)}
+                          aria-label={t("composer.clearSelectedDoc")}
+                          title={t("composer.clearSelection")}
+                          className="grid h-6 w-6 place-items-center rounded-full border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.06] text-black/65 dark:text-white/75 hover:bg-black/[0.08] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                        >
+                          <IconX size={12} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {(ragMode === "documents" || ragMode === "all") && onUploadRagDocument && (
+                    <>
+                      <input
+                        ref={ragUploadInputRef}
+                        type="file"
+                        accept=".pdf,.txt,.md,.docx,.csv,.json,.html,.htm"
+                        aria-label={t("composer.uploadDoc")}
+                        className="hidden"
+                        onChange={handleRagDocFileChange}
+                      />
+                      <button
+                        type="button"
+                        disabled={isUploadingRagDoc}
+                        onClick={() => ragUploadInputRef.current?.click()}
+                        className="flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-medium border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.06] text-black/75 dark:text-white/85 hover:bg-black/[0.06] dark:hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isUploadingRagDoc ? t("composer.uploadingDoc") : t("composer.uploadDoc")}
+                      </button>
+                      {ragUploadStatus && (
+                        <span
+                          role="status"
+                          className={cn(
+                            "inline-flex items-center gap-1 text-[11px] font-medium",
+                            ragUploadStatus.kind === "success"
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-red-600 dark:text-red-400"
+                          )}
+                        >
+                          {ragUploadStatus.kind === "success" && <IconCheck size={13} className="shrink-0" />}
+                          {ragUploadStatus.message}
+                        </span>
+                      )}
+                    </>
                   )}
 
                   {(ragMode === "code" || ragMode === "all") && onRagProjectIdChange && (
@@ -582,9 +699,13 @@ export function LiquidMultimodalInput({
                           : "border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.06] text-black/75 dark:text-white/85"
                       )}
                     >
-                      <option value="">Select project...</option>
+                      <option value="" className="bg-white text-black dark:bg-[#141418] dark:text-white">Select project...</option>
                       {ragProjects.map((proj) => (
-                        <option key={proj.project_id} value={proj.project_id}>
+                        <option
+                          key={proj.project_id}
+                          value={proj.project_id}
+                          className="bg-white text-black dark:bg-[#141418] dark:text-white"
+                        >
                           {proj.name}
                         </option>
                       ))}
@@ -596,6 +717,40 @@ export function LiquidMultimodalInput({
                       Select a project for RAG
                     </span>
                   )}
+
+                  {(ragMode === "code" || ragMode === "all") && onIndexRagProject && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleIndexRagCode()}
+                        disabled={!ragProjectId || isIndexingRagCode}
+                        title={!ragProjectId ? t("composer.indexCodeSelectProject") : t("composer.indexCode")}
+                        aria-label={isIndexingRagCode ? t("composer.indexingCode") : t("composer.indexCode")}
+                        className="h-7 rounded-full border border-black/10 dark:border-white/15 bg-black/[0.03] dark:bg-white/[0.06] px-2.5 text-[11px] font-medium text-black/75 dark:text-white/85 hover:bg-black/[0.07] dark:hover:bg-white/[0.12] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        {isIndexingRagCode ? t("composer.indexingCode") : t("composer.indexCode")}
+                      </button>
+                      {isIndexingRagCode && (
+                        <span role="status" className="text-[11px] text-black/60 dark:text-white/70">
+                          {t("composer.indexingCode")}
+                        </span>
+                      )}
+                      {!isIndexingRagCode && ragIndexStatus && (
+                        <span
+                          role={ragIndexStatus.kind === "error" ? "alert" : "status"}
+                          className={cn(
+                            "text-[11px] font-medium",
+                            ragIndexStatus.kind === "error"
+                              ? "text-red-600 dark:text-red-400"
+                              : "text-emerald-600 dark:text-emerald-400"
+                          )}
+                        >
+                          {ragIndexStatus.message}
+                        </span>
+                      )}
+                    </>
+                  )}
+
                 </div>
               )}
             </div>
@@ -640,6 +795,15 @@ export function LiquidMultimodalInput({
               </motion.button>
             </div>
           </div>
+
+          {(ragMode === "documents" || ragMode === "all") && (
+            <p
+              role="note"
+              className="w-full text-[11px] leading-snug text-black/60 dark:text-white/60 px-1 pt-0.5"
+            >
+              {t("composer.ragAttachmentNotice")}
+            </p>
+          )}
 
           <AnimatePresence>
             {dragOver && (

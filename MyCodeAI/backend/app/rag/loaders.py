@@ -1,6 +1,10 @@
+import csv
+import html
 import io
+import json
 import os
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -11,7 +15,24 @@ from backend.app.projects.manager import ProjectManager
 from backend.app.rag.chunking import TextChunker
 from backend.app.security.path_validator import PathValidator
 
-DOCUMENT_EXTENSIONS: Set[str] = {".pdf", ".docx", ".txt", ".md"}
+DOCUMENT_EXTENSIONS: Set[str] = {
+    ".pdf",
+    ".docx",
+    ".txt",
+    ".md",
+    ".csv",
+    ".json",
+    ".html",
+    ".htm",
+}
+
+MAX_EXTRACTED_CHARS = 500_000
+MAX_CSV_ROWS = 10_000
+MAX_CSV_COLS = 100
+MAX_JSON_DEPTH = 20
+MAX_JSON_ITEMS = 10_000
+MAX_DOCX_TABLES = 50
+MAX_DOCX_TABLE_ROWS = 500
 
 IGNORED_LOCKFILES: Set[str] = {
     "package-lock.json",
@@ -24,26 +45,78 @@ IGNORED_LOCKFILES: Set[str] = {
     "Cargo.lock",
     "composer.lock",
     "Gemfile.lock",
+    "bun.lock",
+    "bun.lockb",
+    "go.sum",
 }
 
 CODE_EXTENSION_LANGUAGE: Dict[str, str] = {
     ".py": "python",
+    ".pyi": "python",
     ".js": "javascript",
     ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
     ".ts": "typescript",
     ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
     ".java": "java",
     ".c": "c",
     ".cpp": "cpp",
     ".h": "c",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+    ".hh": "cpp",
     ".cs": "csharp",
+    ".go": "go",
+    ".rs": "rust",
+    ".php": "php",
+    ".rb": "ruby",
+    ".swift": "swift",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".dart": "dart",
+    ".scala": "scala",
     ".html": "html",
+    ".htm": "html",
     ".css": "css",
+    ".scss": "scss",
+    ".sass": "scss",
+    ".vue": "vue",
+    ".svelte": "svelte",
+    ".astro": "astro",
     ".json": "json",
     ".sql": "sql",
     ".md": "markdown",
     ".yml": "yaml",
     ".yaml": "yaml",
+    ".toml": "toml",
+    ".ini": "ini",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".ps1": "powershell",
+    ".bat": "batch",
+    ".cmd": "batch",
+    ".gradle": "groovy",
+    ".csproj": "xml",
+    ".sln": "xml",
+    ".xml": "xml",
+}
+
+CODE_FILENAME_LANGUAGE: Dict[str, str] = {
+    "Dockerfile": "dockerfile",
+    "Makefile": "makefile",
+    "GNUmakefile": "makefile",
+    "Justfile": "justfile",
+    "Jenkinsfile": "groovy",
+    "CMakeLists.txt": "cmake",
+    "requirements.txt": "text",
+    "go.mod": "go",
+    "Cargo.toml": "toml",
+    "pyproject.toml": "toml",
+    ".env.example": "dotenv",
+    "nginx.conf": "nginx",
 }
 
 
@@ -131,6 +204,12 @@ class DocumentLoader:
             return self._load_pdf(data, filename=Path(filename).name, document_id=document_id)
         if ext == ".docx":
             return self._load_docx(data, filename=Path(filename).name, document_id=document_id)
+        if ext == ".csv":
+            return self._load_csv(data, filename=Path(filename).name, document_id=document_id)
+        if ext == ".json":
+            return self._load_json(data, filename=Path(filename).name, document_id=document_id)
+        if ext in {".html", ".htm"}:
+            return self._load_html(data, filename=Path(filename).name, document_id=document_id)
         return self._load_text(data, filename=Path(filename).name, document_id=document_id)
 
     def _load_text(self, data: bytes, *, filename: str, document_id: str) -> List[LoadedSegment]:
@@ -196,14 +275,66 @@ class DocumentLoader:
                 for p in doc.paragraphs[: self._max_paragraphs]
                 if p.text and p.text.strip()
             ]
+            if len(doc.tables) > MAX_DOCX_TABLES:
+                raise LoaderValidationError("DOCX exceeds maximum allowed table count.")
+        except LoaderValidationError:
+            raise
         except Exception as exc:
             raise LoaderValidationError("Malformed or unreadable DOCX file.") from exc
 
-        full_text = "\n\n".join(paragraphs).strip()
+        sections: List[str] = []
+        total_chars = 0
+
+        def _append_section(text: str) -> None:
+            nonlocal total_chars
+            total_chars += len(text) + 2
+            if total_chars > MAX_EXTRACTED_CHARS:
+                raise LoaderValidationError("DOCX extracted text exceeds maximum allowed length.")
+            sections.append(text)
+
+        for p in paragraphs:
+            _append_section(p)
+
+        for table_idx, table in enumerate(doc.tables, start=1):
+            if len(table.rows) > MAX_DOCX_TABLE_ROWS:
+                raise LoaderValidationError("DOCX table exceeds maximum allowed row count.")
+            raw_rows: List[List[str]] = []
+            for row in table.rows:
+                cells = [" ".join((cell.text or "").split()) for cell in row.cells]
+                if any(cells):
+                    raw_rows.append(cells)
+            if not raw_rows:
+                continue
+
+            first_row = raw_rows[0]
+            if all(c.replace(".", "", 1).lstrip("-").isdigit() for c in first_row if c):
+                headers = [f"Column {i + 1}" for i in range(len(first_row))]
+                data_rows = raw_rows
+            else:
+                headers = [c or f"Column {i + 1}" for i, c in enumerate(first_row)]
+                data_rows = raw_rows[1:]
+
+            table_lines = [f"Table {table_idx}"]
+            for r_idx, r_cells in enumerate(data_rows, start=1):
+                pairs = []
+                for c_idx, val in enumerate(r_cells):
+                    if not val:
+                        continue
+                    col_name = headers[c_idx] if c_idx < len(headers) else f"Column {c_idx + 1}"
+                    pairs.append(f"{col_name}: {val}")
+                if pairs:
+                    table_lines.append(f"Row {r_idx}: " + " | ".join(pairs))
+            if len(table_lines) > 1:
+                _append_section("\n".join(table_lines))
+
+        full_text = "\n\n".join(sections).strip()
         if not full_text:
             raise LoaderValidationError("DOCX contains no extractable text.")
 
-        chunks = self._chunker.split_text(full_text)
+        return self._segment_text(full_text, filename=filename, document_id=document_id)
+
+    def _segment_text(self, text: str, *, filename: str, document_id: str) -> List[LoadedSegment]:
+        chunks = self._chunker.split_text(text)
         return [
             LoadedSegment(
                 text=chunk,
@@ -215,6 +346,174 @@ class DocumentLoader:
             )
             for idx, chunk in enumerate(chunks)
         ]
+
+    def _load_csv(self, data: bytes, *, filename: str, document_id: str) -> List[LoadedSegment]:
+        try:
+            decoded = data.decode("utf-8-sig", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise LoaderValidationError("CSV file must be valid UTF-8.") from exc
+
+        if not decoded.strip():
+            raise LoaderValidationError("CSV document contains no readable text.")
+
+        lines: List[str] = []
+        total_chars = 0
+        try:
+            reader = csv.reader(io.StringIO(decoded))
+            headers: Optional[List[str]] = None
+            data_rows = 0
+            for raw_row in reader:
+                if not any(cell.strip() for cell in raw_row):
+                    continue
+                if len(raw_row) > MAX_CSV_COLS:
+                    raise LoaderValidationError("CSV exceeds maximum allowed column count.")
+                if headers is None:
+                    # Treat first non-empty row as header if any cell looks non-numeric; otherwise generic headers
+                    if all(c.strip().replace(".", "", 1).lstrip("-").isdigit() for c in raw_row if c.strip()):
+                        headers = [f"Column {i + 1}" for i in range(len(raw_row))]
+                    else:
+                        headers = [c.strip() or f"Column {i + 1}" for i, c in enumerate(raw_row)]
+                        continue
+                data_rows += 1
+                if data_rows > MAX_CSV_ROWS:
+                    raise LoaderValidationError("CSV exceeds maximum allowed row count.")
+                pairs = []
+                for idx, val in enumerate(raw_row):
+                    col_name = headers[idx] if idx < len(headers) else f"Column {idx + 1}"
+                    cleaned_val = val.strip()
+                    if cleaned_val:
+                        pairs.append(f"{col_name}: {cleaned_val}")
+                if not pairs:
+                    continue
+                line = f"Row {data_rows}: " + "; ".join(pairs)
+                total_chars += len(line) + 1
+                if total_chars > MAX_EXTRACTED_CHARS:
+                    raise LoaderValidationError("CSV extracted text exceeds maximum allowed length.")
+                lines.append(line)
+        except csv.Error as exc:
+            raise LoaderValidationError("Malformed CSV file.") from exc
+
+        if not lines:
+            raise LoaderValidationError("CSV document contains no readable rows.")
+        return self._segment_text("\n".join(lines), filename=filename, document_id=document_id)
+
+    def _load_json(self, data: bytes, *, filename: str, document_id: str) -> List[LoadedSegment]:
+        try:
+            decoded = data.decode("utf-8-sig", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise LoaderValidationError("JSON file must be valid UTF-8.") from exc
+
+        try:
+            parsed = json.loads(decoded)
+        except json.JSONDecodeError as exc:
+            raise LoaderValidationError("Malformed JSON file.") from exc
+
+        lines: List[str] = []
+        state = {"items": 0, "chars": 0}
+
+        def _append_line(line: str) -> None:
+            state["chars"] += len(line) + 1
+            if state["chars"] > MAX_EXTRACTED_CHARS:
+                raise LoaderValidationError("JSON extracted text exceeds maximum allowed length.")
+            lines.append(line)
+
+        def _walk(node: Any, prefix: str, depth: int) -> None:
+            if depth > MAX_JSON_DEPTH:
+                raise LoaderValidationError("JSON exceeds maximum allowed nesting depth.")
+            state["items"] += 1
+            if state["items"] > MAX_JSON_ITEMS:
+                raise LoaderValidationError("JSON exceeds maximum allowed item count.")
+
+            if isinstance(node, dict):
+                if not node:
+                    _append_line(f"{prefix}: {{}}" if prefix else "{}")
+                    return
+                for k, v in node.items():
+                    key_str = str(k)
+                    next_prefix = f"{prefix}.{key_str}" if prefix else key_str
+                    _walk(v, next_prefix, depth + 1)
+            elif isinstance(node, list):
+                if not node:
+                    _append_line(f"{prefix}: []" if prefix else "[]")
+                    return
+                for idx, item in enumerate(node):
+                    next_prefix = f"{prefix}[{idx}]" if prefix else f"[{idx}]"
+                    _walk(item, next_prefix, depth + 1)
+            else:
+                if node is None:
+                    val_str = "null"
+                elif isinstance(node, bool):
+                    val_str = "true" if node else "false"
+                else:
+                    val_str = str(node)
+                _append_line(f"{prefix}: {val_str}" if prefix else f"Value: {val_str}")
+
+        _walk(parsed, "", 0)
+        if not lines:
+            raise LoaderValidationError("JSON document contains no readable content.")
+        return self._segment_text("\n".join(lines), filename=filename, document_id=document_id)
+
+    def _load_html(self, data: bytes, *, filename: str, document_id: str) -> List[LoadedSegment]:
+        try:
+            decoded = data.decode("utf-8-sig", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise LoaderValidationError("HTML file must be valid UTF-8.") from exc
+
+        class _TextExtractor(HTMLParser):
+            _SKIP_TAGS = {"script", "style", "noscript", "svg"}
+            _BLOCK_TAGS = {
+                "p", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+                "li", "tr", "td", "th", "br", "section", "article",
+            }
+
+            def __init__(self) -> None:
+                super().__init__(convert_charrefs=True)
+                self._skip_depth = 0
+                self.parts: List[str] = []
+                self.chars = 0
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                t = tag.lower()
+                if t in self._SKIP_TAGS:
+                    self._skip_depth += 1
+                elif self._skip_depth == 0 and t in self._BLOCK_TAGS:
+                    self._add("\n")
+
+            def handle_endtag(self, tag: str) -> None:
+                t = tag.lower()
+                if t in self._SKIP_TAGS and self._skip_depth > 0:
+                    self._skip_depth -= 1
+                elif self._skip_depth == 0 and t in self._BLOCK_TAGS:
+                    self._add("\n")
+
+            def handle_data(self, content: str) -> None:
+                if self._skip_depth > 0 or not content:
+                    return
+                cleaned = " ".join(html.unescape(content).split())
+                if cleaned:
+                    self._add(cleaned + " ")
+
+            def _add(self, s: str) -> None:
+                self.chars += len(s)
+                if self.chars > MAX_EXTRACTED_CHARS:
+                    raise LoaderValidationError("HTML extracted text exceeds maximum allowed length.")
+                self.parts.append(s)
+
+        extractor = _TextExtractor()
+        try:
+            extractor.feed(decoded)
+            extractor.close()
+        except LoaderValidationError:
+            raise
+        except Exception as exc:
+            raise LoaderValidationError("Malformed HTML file.") from exc
+
+        raw_text = "".join(extractor.parts)
+        normalized_lines = [" ".join(line.split()) for line in raw_text.splitlines()]
+        full_text = "\n".join(line for line in normalized_lines if line).strip()
+        if not full_text:
+            raise LoaderValidationError("HTML document contains no readable text.")
+        return self._segment_text(full_text, filename=filename, document_id=document_id)
 
 
 class CodeLoader:
@@ -239,7 +538,27 @@ class CodeLoader:
         validator = PathValidator(project.workspace_path)
 
         candidates: List[tuple[int, str, str, str]] = []
-        excluded_dirs = {".git", "node_modules", ".venv", ".venv313", "__pycache__", "dist", "build"}
+        excluded_dirs = {
+            ".git",
+            "node_modules",
+            ".venv",
+            ".venv313",
+            "venv",
+            "__pycache__",
+            "dist",
+            "build",
+            ".next",
+            "coverage",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            ".tox",
+            ".turbo",
+            ".nuxt",
+            ".svelte-kit",
+            "target",
+            "vendor",
+        }
         for root_dir, dirnames, filenames in os.walk(validator.root, followlinks=False):
             dirnames[:] = sorted(
                 d for d in dirnames
@@ -249,9 +568,11 @@ class CodeLoader:
                 full_path = Path(root_dir) / fname
                 if full_path.is_symlink() or fname in IGNORED_LOCKFILES:
                     continue
+                if fname == ".env" or (fname.startswith(".env.") and fname != ".env.example"):
+                    continue
                 rel_path = full_path.relative_to(validator.root).as_posix()
                 ext = full_path.suffix.lower()
-                language = CODE_EXTENSION_LANGUAGE.get(ext)
+                language = CODE_FILENAME_LANGUAGE.get(fname) or CODE_EXTENSION_LANGUAGE.get(ext)
                 if language is None:
                     continue
                 candidates.append((_classify_priority(rel_path), rel_path, ext, language))

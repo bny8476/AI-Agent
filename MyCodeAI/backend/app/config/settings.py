@@ -1,7 +1,10 @@
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Literal
+from urllib.parse import urlparse
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -21,9 +24,95 @@ class Settings(BaseSettings):
 
     app_name: str = "MyCodeAI"
     app_env: str = "development"
+    deployment_mode: Literal["local", "production_single", "production_multi"] = "local"
     log_level: str = "INFO"
     auto_migrate: bool = True
     pre_migrate_backup_keep: int = 5
+    redis_enabled: bool = False
+    redis_url: str = ""
+    trusted_proxy_ips: str = "127.0.0.1"
+    ready_ollama_timeout_seconds: float = 2.0
+    ready_ollama_cache_seconds: int = 10
+
+    @field_validator("ready_ollama_timeout_seconds")
+    @classmethod
+    def _validate_ready_ollama_timeout(cls, v: float) -> float:
+        if v <= 0 or v > 30.0:
+            raise ValueError("READY_OLLAMA_TIMEOUT_SECONDS must be > 0 and <= 30.0.")
+        return v
+
+    @field_validator("ready_ollama_cache_seconds")
+    @classmethod
+    def _validate_ready_ollama_cache(cls, v: int) -> int:
+        if v < 0 or v > 300:
+            raise ValueError("READY_OLLAMA_CACHE_SECONDS must be >= 0 and <= 300.")
+        return v
+
+    @field_validator("chroma_port")
+    @classmethod
+    def _validate_chroma_port(cls, v: int) -> int:
+        if v < 1 or v > 65535:
+            raise ValueError("CHROMA_PORT must be between 1 and 65535.")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_deployment_and_proxy(self) -> "Settings":
+        is_prod = self.deployment_mode in {"production_single", "production_multi"} or (
+            self.app_env.lower() == "production"
+        )
+        if self.deployment_mode == "production_multi" and not self.redis_enabled:
+            raise ValueError("REDIS_ENABLED=true is required when DEPLOYMENT_MODE=production_multi.")
+
+        if self.redis_enabled:
+            cleaned_redis_url = self.redis_url.strip()
+            if not cleaned_redis_url:
+                raise ValueError("REDIS_URL must not be empty when REDIS_ENABLED=true.")
+            parsed_redis = urlparse(cleaned_redis_url)
+            if parsed_redis.scheme not in {"redis", "rediss"} or not parsed_redis.hostname:
+                raise ValueError(
+                    "REDIS_URL must use redis:// or rediss:// scheme with a valid hostname."
+                )
+
+        entries = [p.strip() for p in self.trusted_proxy_ips.split(",") if p.strip()]
+        if not entries:
+            raise ValueError("TRUSTED_PROXY_IPS must not be empty.")
+        for entry in entries:
+            if entry == "*":
+                if is_prod:
+                    raise ValueError("Wildcard TRUSTED_PROXY_IPS='*' is forbidden in production.")
+                continue
+            try:
+                ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"Invalid TRUSTED_PROXY_IPS entry: {entry!r}") from exc
+
+        if self.deployment_mode in {"production_single", "production_multi"}:
+            if self.allow_insecure_dev_jwt:
+                raise ValueError(
+                    "ALLOW_INSECURE_DEV_JWT=true is prohibited in production deployment modes."
+                )
+            self.effective_jwt_secret()
+            if not self.database_url.strip().startswith("postgresql+psycopg://"):
+                raise ValueError(
+                    "DATABASE_URL must use postgresql+psycopg:// in production deployment modes."
+                )
+            if self.chroma_mode != "server":
+                raise ValueError(
+                    "CHROMA_MODE=server is required in production deployment modes."
+                )
+
+        cleaned_db_url = self.database_url.strip()
+        if cleaned_db_url and not (
+            cleaned_db_url.startswith("sqlite:///")
+            or cleaned_db_url.startswith("postgresql+psycopg://")
+        ):
+            raise ValueError(
+                "Unsupported DATABASE_URL scheme; use sqlite:/// or postgresql+psycopg://."
+            )
+
+        if self.chroma_mode == "server" and not self.chroma_host.strip():
+            raise ValueError("CHROMA_HOST must not be empty when CHROMA_MODE=server.")
+        return self
     backend_host: str = "127.0.0.1"
     allowed_hosts: str = "localhost,127.0.0.1,[::1]"
     backend_port: int = 8000
@@ -48,6 +137,11 @@ class Settings(BaseSettings):
 
     # RAG embedding settings
     rag_chroma_dir: str = str(Path(__file__).resolve().parents[3] / "data" / "chroma")
+    chroma_mode: Literal["embedded", "server"] = "embedded"
+    chroma_host: str = "localhost"
+    chroma_port: int = 8000
+    chroma_ssl: bool = False
+    chroma_auth_token: str = ""
     rag_embedding_base_url: str = "http://localhost:11434"
     rag_embedding_model: str = "all-minilm"
     rag_embedding_timeout_seconds: int = 30

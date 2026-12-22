@@ -138,9 +138,31 @@ def _backup_sqlite_before_migrate(db_path: Path, *, keep: int | None = None) -> 
 
 def ensure_migrated(target_engine: Engine, *, auto_migrate: bool = True) -> None:
     """Ensure target_engine is at Alembic head, or stamp verified pre-Alembic DBs."""
+    dialect_name = target_engine.dialect.name
+    if dialect_name not in {"sqlite", "postgresql"}:
+        raise ValueError(f"Unsupported database dialect: {dialect_name!r}")
+
     cfg = _make_config(target_engine)
     script = ScriptDirectory.from_config(cfg)
     head_rev = script.get_current_head()
+
+    if dialect_name == "postgresql":
+        with target_engine.connect() as conn:
+            current_rev = MigrationContext.configure(conn).get_current_revision()
+
+        if current_rev == head_rev:
+            return
+
+        if not auto_migrate:
+            raise RuntimeError(
+                f"Database schema is at revision {current_rev!r}, expected {head_rev!r}, "
+                "and AUTO_MIGRATE is disabled. Run: python -m backend.app.database.migrate upgrade"
+            )
+
+        with target_engine.begin() as conn:
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "head")
+        return
 
     with target_engine.connect() as conn:
         existing_tables = {

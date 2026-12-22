@@ -2,18 +2,24 @@ import hashlib
 import hmac
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from backend.app.auth.dependencies import get_current_user
-from backend.app.auth.rate_limiter import LoginRateLimiter
+from backend.app.auth.rate_limiter import (
+    LoginRateLimiter,
+    RateLimiterUnavailableError,
+    RedisRateLimiter,
+)
 from backend.app.auth.security import create_access_token, hash_password, verify_password
 from backend.app.config.settings import Settings, get_settings
-from backend.app.database.connection import get_db
+from backend.app.database.connection import SessionLocal, get_db
 from backend.app.database.models import User
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -205,31 +211,108 @@ def setup_account(
     )
 
 
+def _get_redis_limiter(request: Request, settings: Settings) -> Optional[RedisRateLimiter]:
+    if not settings.redis_enabled:
+        return None
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication rate-limiting service unavailable.",
+        )
+    return RedisRateLimiter(redis_client, max_attempts=5, window_seconds=60)
+
+
+@dataclass(frozen=True)
+class AuthenticatedUserDTO:
+    user_id: str
+    username: str
+    email: Optional[str]
+    role: str
+    token_version: int
+
+
+@dataclass(frozen=True)
+class PasswordChangeResultDTO:
+    status: str
+    user_id: Optional[str] = None
+    token_version: Optional[int] = None
+
+
+def _authenticate_user_sync(username: str, password: str) -> Optional[AuthenticatedUserDTO]:
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.username == username.strip()).first()
+        if user is None or not user.is_active or not verify_password(password, user.password_hash):
+            return None
+        return AuthenticatedUserDTO(
+            user_id=user.user_id,
+            username=user.username,
+            email=user.email,
+            role=user.role,
+            token_version=user.token_version,
+        )
+    finally:
+        db.close()
+
+
 @router.post("/login", response_model=AuthResponse)
-def login(
+async def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
     settings: Settings = Depends(get_settings),
-    db: Session = Depends(get_db),
 ) -> AuthResponse:
     _validate_login_origin(request, settings)
     client_ip = request.client.host if request.client else "unknown"
-    if _rate_limiter.is_limited(client_ip):
+    redis_limiter = _get_redis_limiter(request, settings)
+    redis_key = f"mycodeai:rl:login:{client_ip}"
+
+    try:
+        limited = (
+            await redis_limiter.is_limited(redis_key)
+            if redis_limiter is not None
+            else _rate_limiter.is_limited(client_ip)
+        )
+    except RateLimiterUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication rate-limiting service unavailable.",
+        ) from exc
+
+    if limited:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many login attempts. Please try again later.",
         )
 
-    user = db.query(User).filter(User.username == payload.username.strip()).first()
-    if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
-        _rate_limiter.record_failure(client_ip)
+    user = await run_in_threadpool(_authenticate_user_sync, payload.username, payload.password)
+    if user is None:
+        try:
+            if redis_limiter is not None:
+                await redis_limiter.record_failure(redis_key)
+            else:
+                _rate_limiter.record_failure(client_ip)
+        except RateLimiterUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication rate-limiting service unavailable.",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password.",
         )
 
-    _rate_limiter.reset(client_ip)
+    try:
+        if redis_limiter is not None:
+            await redis_limiter.reset(redis_key)
+        else:
+            _rate_limiter.reset(client_ip)
+    except RateLimiterUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication rate-limiting service unavailable.",
+        ) from exc
     token = create_access_token(user.user_id, settings, token_version=user.token_version)
     _set_auth_cookie(response, token, settings)
     _set_csrf_cookie(response, request, generate_csrf_token(settings))
@@ -275,54 +358,127 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=128)
 
 
+def _change_password_sync(
+    user_id: str,
+    current_password: str,
+    new_password: str,
+) -> PasswordChangeResultDTO:
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.user_id == user_id, User.is_active.is_(True)).first()
+        if user is None:
+            return PasswordChangeResultDTO(status="not_found")
+        if not verify_password(current_password, user.password_hash):
+            return PasswordChangeResultDTO(status="invalid_current")
+        if new_password == current_password:
+            return PasswordChangeResultDTO(status="same_password")
+        try:
+            user.password_hash = hash_password(new_password)
+            user.token_version += 1
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        except Exception:
+            db.rollback()
+            raise
+        return PasswordChangeResultDTO(
+            status="ok",
+            user_id=user.user_id,
+            token_version=user.token_version,
+        )
+    finally:
+        db.close()
+
+
 @router.post("/change-password")
-def change_password(
+async def change_password(
     payload: ChangePasswordRequest,
     request: Request,
     response: Response,
     current_user: User = Depends(get_current_user),
     settings: Settings = Depends(get_settings),
-    db: Session = Depends(get_db),
 ) -> dict:
+    user_id = current_user.user_id
     client_ip = request.client.host if request.client else "unknown"
-    limiter_key = f"{client_ip}:{current_user.user_id}"
-    if _password_change_limiter.is_limited(limiter_key):
+    limiter_key = f"{client_ip}:{user_id}"
+    redis_limiter = _get_redis_limiter(request, settings)
+    redis_key = f"mycodeai:rl:pwchange:{limiter_key}"
+
+    try:
+        limited = (
+            await redis_limiter.is_limited(redis_key)
+            if redis_limiter is not None
+            else _password_change_limiter.is_limited(limiter_key)
+        )
+    except RateLimiterUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication rate-limiting service unavailable.",
+        ) from exc
+
+    if limited:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many password change attempts. Please try again later.",
         )
 
-    if not verify_password(payload.current_password, current_user.password_hash):
-        _password_change_limiter.record_failure(limiter_key)
+    try:
+        result = await run_in_threadpool(
+            _change_password_sync,
+            user_id,
+            payload.current_password,
+            payload.new_password,
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to update password.",
+        )
+
+    if result.status == "not_found":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found or inactive",
+        )
+
+    if result.status == "invalid_current":
+        try:
+            if redis_limiter is not None:
+                await redis_limiter.record_failure(redis_key)
+            else:
+                _password_change_limiter.record_failure(limiter_key)
+        except RateLimiterUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication rate-limiting service unavailable.",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Current password is incorrect.",
         )
 
-    if payload.new_password == payload.current_password:
+    if result.status == "same_password":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="New password must differ from current password.",
         )
 
     try:
-        current_user.password_hash = hash_password(payload.new_password)
-        current_user.token_version += 1
-        db.add(current_user)
-        db.commit()
-        db.refresh(current_user)
-    except Exception:
-        db.rollback()
+        if redis_limiter is not None:
+            await redis_limiter.reset(redis_key)
+        else:
+            _password_change_limiter.reset(limiter_key)
+    except RateLimiterUnavailableError as exc:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unable to update password.",
-        )
-
-    _password_change_limiter.reset(limiter_key)
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication rate-limiting service unavailable.",
+        ) from exc
     new_token = create_access_token(
-        current_user.user_id,
+        result.user_id or user_id,
         settings,
-        token_version=current_user.token_version,
+        token_version=int(result.token_version or 1),
     )
     _set_auth_cookie(response, new_token, settings)
     return {"status": "password_changed"}

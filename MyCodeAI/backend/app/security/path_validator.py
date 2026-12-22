@@ -81,7 +81,7 @@ class PathValidator:
 
         if (
             candidate.name in SENSITIVE_FILENAMES
-            or candidate.name.startswith(".env.")
+            or (candidate.name.startswith(".env.") and candidate.name != ".env.example")
             or candidate.suffix.lower() in SENSITIVE_EXTENSIONS
         ):
             raise PathValidationError(

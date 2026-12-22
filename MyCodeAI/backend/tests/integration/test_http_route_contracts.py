@@ -20,6 +20,8 @@ PUBLIC_ALLOWLIST = {
     ("POST", "/api/auth/change-password"),
     ("DELETE", "/api/auth/me"),
     ("POST", "/api/auth/setup"),   # First-run setup
+    ("GET", "/api/health"),
+    ("GET", "/api/ready"),
     ("GET", "/api/auth/status"),   # Auth status probe
 }
 

@@ -1,5 +1,6 @@
 import json
 import re
+from collections import deque
 from typing import Any, AsyncIterator, List
 
 import httpx
@@ -115,6 +116,8 @@ class LocalLLMProvider(LLMProvider):
         max_tokens: int = 2048,
         timeout_seconds: int = 60,
         think: bool = False,
+        diagnostics_enabled: bool = False,
+        max_diagnostics: int = 20,
     ) -> None:
         self._model = model
         self._base_url = (base_url or "http://localhost:11434").rstrip("/")
@@ -122,6 +125,16 @@ class LocalLLMProvider(LLMProvider):
         self._max_tokens = max_tokens
         self._timeout = timeout_seconds
         self._think = think
+        self._diagnostics_enabled = diagnostics_enabled
+        self._diagnostics: deque[dict[str, Any]] = deque(maxlen=max(1, max_diagnostics))
+
+    def get_diagnostics(self) -> List[dict[str, Any]]:
+        """Return bounded in-memory diagnostic records (empty when disabled)."""
+        return list(self._diagnostics)
+
+    def clear_diagnostics(self) -> None:
+        """Clear in-memory diagnostic records."""
+        self._diagnostics.clear()
 
     @property
     def provider_name(self) -> str:
@@ -183,7 +196,27 @@ class LocalLLMProvider(LLMProvider):
             if key in data:
                 usage[key] = data[key]
 
-        final_content = _extract_final_answer(data["message"]["content"])
+        raw_content = data["message"]["content"]
+        final_content = _extract_final_answer(raw_content)
+        if self._diagnostics_enabled:
+            num_predict = int(payload["options"]["num_predict"])
+            eval_count = data.get("eval_count")
+            self._diagnostics.append(
+                {
+                    "mode": "non_stream",
+                    "raw_content": raw_content,
+                    "thinking": data["message"].get("thinking"),
+                    "processed_content": final_content,
+                    "done_reason": data.get("done_reason"),
+                    "eval_count": eval_count,
+                    "prompt_eval_count": data.get("prompt_eval_count"),
+                    "total_duration": data.get("total_duration"),
+                    "reached_max_tokens": (
+                        data.get("done_reason") == "length"
+                        or (eval_count is not None and int(eval_count) >= num_predict)
+                    ),
+                }
+            )
         if not final_content.strip():
             raise LLMProviderUnavailableError("Local Ollama model returned no usable final content.")
 
@@ -203,6 +236,12 @@ class LocalLLMProvider(LLMProvider):
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         completed = False
         think_filter = _ThinkStreamFilter()
+        raw_chunks: List[str] = []
+        thinking_chunks: List[str] = []
+        processed_chunks: List[str] = []
+        done_reason: Any = None
+        eval_count: Any = None
+        stream_status = "incomplete"
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -224,23 +263,55 @@ class LocalLLMProvider(LLMProvider):
                             )
                         message = chunk.get("message")
                         if isinstance(message, dict):
+                            if self._diagnostics_enabled:
+                                t_delta = message.get("thinking")
+                                if isinstance(t_delta, str) and t_delta:
+                                    thinking_chunks.append(t_delta)
                             delta = message.get("content")
                             if isinstance(delta, str) and delta:
+                                if self._diagnostics_enabled:
+                                    raw_chunks.append(delta)
                                 filtered = think_filter.feed(delta)
                                 if filtered:
+                                    if self._diagnostics_enabled:
+                                        processed_chunks.append(filtered)
                                     yield filtered
                         if chunk.get("done") is True:
                             completed = True
+                            stream_status = "completed"
+                            done_reason = chunk.get("done_reason")
+                            eval_count = chunk.get("eval_count")
                             tail = think_filter.flush()
                             if tail:
+                                if self._diagnostics_enabled:
+                                    processed_chunks.append(tail)
                                 yield tail
                             break
         except httpx.TimeoutException as exc:
+            stream_status = "error"
             raise LLMTimeoutError("Request to local Ollama server timed out.") from exc
         except httpx.HTTPError as exc:
+            stream_status = "error"
             raise LLMProviderUnavailableError(
                 "Failed to communicate with local Ollama server."
             ) from exc
+        except BaseException:
+            stream_status = "cancelled"
+            raise
+        finally:
+            if self._diagnostics_enabled:
+                self._diagnostics.append(
+                    {
+                        "mode": "stream",
+                        "raw_chunks": raw_chunks,
+                        "raw_content": "".join(raw_chunks),
+                        "thinking_chunks": thinking_chunks,
+                        "processed_content": "".join(processed_chunks),
+                        "done_reason": done_reason,
+                        "eval_count": eval_count,
+                        "status": stream_status,
+                    }
+                )
 
         if not completed:
             raise LLMProviderUnavailableError(
