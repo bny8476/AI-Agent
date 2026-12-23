@@ -26,9 +26,41 @@ jobs:
           cache: "pip"
           cache-dependency-path: MyCodeAI/backend/requirements.lock.txt
       - name: Install backend dependencies
-        run: python -m pip install -r backend/requirements.lock.txt
+        run: python -m pip install -r backend/requirements-dev.lock.txt
       - name: Run backend tests with coverage
         run: python -m pytest backend/tests -q --cov=backend/app --cov-report=term-missing
+
+  backend-ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: MyCodeAI
+    env:
+      ANONYMIZED_TELEMETRY: "False"
+      JWT_SECRET: "ci-test-only-jwt-secret-key-at-least-32-chars"
+      TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: MyCodeAI/backend/requirements-dev.lock.txt
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements-dev.lock.txt
+      - name: Run full backend suite (including symlink and Redis tests)
+        run: python -m pytest backend/tests -q
 
   frontend:
     runs-on: ubuntu-latest
@@ -55,7 +87,6 @@ jobs:
   ruff:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    continue-on-error: true
     defaults:
       run:
         working-directory: MyCodeAI
@@ -64,9 +95,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Run ruff (report-only)
+      - name: Run ruff
         run: |
-          python -m pip install ruff
+          python -m pip install ruff==0.17.8
           ruff check backend
 
   security:
@@ -167,7 +198,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install backend runtime and dev dependencies
-        run: python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+        run: python -m pip install -r backend/requirements-dev.lock.txt
       - name: Run Alembic migrations on empty Postgres DB
         run: python -m backend.app.database.migrate upgrade
       - name: Run migration, auth, chat, and projects tests

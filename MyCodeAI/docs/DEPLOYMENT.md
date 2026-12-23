@@ -2,7 +2,7 @@
 
 ## Architecture
 - **Frontend**: Vercel (`frontend/`, `npm ci && npm run build`, output `dist`, `VITE_API_BASE_URL`).
-- **Backend**: Render Free (`MyCodeAI/backend`, Python `3.13`, 1 instance, 1 Uvicorn worker, `DEPLOYMENT_MODE=production_single`, health check `/api/health`).
+- **Backend**: Render Free (`MyCodeAI/backend`, `PYTHON_VERSION=3.13.17`, `pip install -r requirements.lock.txt`, 1 instance, 1 Uvicorn worker, `DEPLOYMENT_MODE=production_single`, health check `/api/health`).
 - **Database**: Supabase PostgreSQL 17.12 (`DATABASE_URL` via Session Pooler port `5432`, `sslmode=require`).
   - `AUTO_MIGRATE=true` is safe for a single Render instance because `migrate.py` acquires PostgreSQL `pg_advisory_lock(8476001)` before running Alembic `upgrade head`.
   - Pre-migration backups use `pg_dump --format=custom --schema=public` stored outside the repository.

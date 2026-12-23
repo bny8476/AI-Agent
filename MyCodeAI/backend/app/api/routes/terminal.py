@@ -23,8 +23,6 @@ from backend.app.terminal.session_manager import (
     TerminalSessionManager,
 )
 
-from backend.app.config.settings import get_settings
-
 
 def _require_terminal_enabled() -> None:
     if not get_settings().effective_enable_terminal:
