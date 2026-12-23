@@ -65,8 +65,8 @@ class _BoundedAdmissionGate:
 
         if fut is not None:
             try:
-                await fut
-            except BaseException:
+                await asyncio.wait_for(fut, timeout=30.0)
+            except BaseException as exc:
                 async with self._lock:
                     try:
                         self._waiting.remove(fut)
@@ -74,6 +74,11 @@ class _BoundedAdmissionGate:
                         pass
                     if fut.done() and not fut.cancelled() and fut.exception() is None:
                         self._handoff_or_release_locked()
+                if isinstance(exc, asyncio.TimeoutError):
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Gateway queue wait timed out.",
+                    ) from exc
                 raise
 
         try:

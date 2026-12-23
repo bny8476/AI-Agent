@@ -30,7 +30,7 @@ def _mock_httpx(monkeypatch: pytest.MonkeyPatch, handler):
         async def __aexit__(self, *args) -> None:
             return None
 
-        async def post(self, url: str, json: dict):
+        async def post(self, url: str, json: dict, headers=None, **kwargs):
             res = handler(url, json)
             if isinstance(res, Exception):
                 raise res

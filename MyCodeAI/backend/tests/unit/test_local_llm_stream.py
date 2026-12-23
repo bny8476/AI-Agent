@@ -44,7 +44,7 @@ class _MockAsyncClient:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         self.closed = True
 
-    def stream(self, method: str, url: str, json=None):
+    def stream(self, method: str, url: str, json=None, headers=None, **kwargs):
         if self._exc is not None:
             raise self._exc
         assert self._response is not None

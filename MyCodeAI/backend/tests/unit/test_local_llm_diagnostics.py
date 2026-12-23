@@ -30,7 +30,7 @@ def _make_non_stream_client(payload_data: dict[str, Any]):
         async def __aexit__(self, *args: Any) -> None:
             return None
 
-        async def post(self, url: str, json: dict[str, Any]) -> _FakeResponse:
+        async def post(self, url: str, json: dict[str, Any], headers=None, **kwargs) -> _FakeResponse:
             return _FakeResponse()
 
     return _FakeClient
@@ -63,7 +63,7 @@ def _make_stream_client(lines: list[str], *, fail_after: int | None = None):
         async def __aexit__(self, *args: Any) -> None:
             return None
 
-        def stream(self, method: str, url: str, json: dict[str, Any]) -> _FakeStreamResp:
+        def stream(self, method: str, url: str, json: dict[str, Any], headers=None, **kwargs) -> _FakeStreamResp:
             return _FakeStreamResp()
 
     return _FakeClient

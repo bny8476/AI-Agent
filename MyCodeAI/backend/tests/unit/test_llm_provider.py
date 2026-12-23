@@ -63,7 +63,7 @@ async def test_ollama_provider_success_payload_and_usage(monkeypatch: pytest.Mon
         async def __aexit__(self, *args) -> None:
             return None
 
-        async def post(self, url: str, json: dict):
+        async def post(self, url: str, json: dict, headers=None, **kwargs):
             captured["url"] = url
             captured["payload"] = json
             return _FakeResponse()
@@ -113,7 +113,7 @@ async def test_ollama_provider_missing_usage_metadata(monkeypatch: pytest.Monkey
         async def __aexit__(self, *args) -> None:
             return None
 
-        async def post(self, url: str, json: dict):
+        async def post(self, url: str, json: dict, headers=None, **kwargs):
             return _FakeResponse()
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
@@ -152,7 +152,7 @@ async def test_ollama_provider_error_handling(
         async def __aexit__(self, *args) -> None:
             return None
 
-        async def post(self, url: str, json: dict):
+        async def post(self, url: str, json: dict, headers=None, **kwargs):
             raise exc
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)

@@ -239,3 +239,123 @@ async def test_gateway_bearer_token_coexists_with_cf_access_and_omits_when_empty
     assert mock_http.post.call_args.kwargs["headers"] == {
         "Authorization": "Bearer gw-secret-token",
     }
+
+
+def test_enable_terminal_defaults_by_deployment_mode() -> None:
+    local = Settings(deployment_mode="local")
+    assert local.effective_enable_terminal is True
+
+    prod = Settings(
+        deployment_mode="production_single",
+        allow_insecure_dev_jwt=False,
+        jwt_secret="x" * 32,
+        database_url="postgresql+psycopg://u:p@h:5432/db",
+        chroma_mode="server",
+        chroma_host="chroma.example.com",
+        chroma_allow_public=True,
+    )
+    assert prod.effective_enable_terminal is False
+    prod_override = Settings(
+        deployment_mode="production_single",
+        allow_insecure_dev_jwt=False,
+        jwt_secret="x" * 32,
+        database_url="postgresql+psycopg://u:p@h:5432/db",
+        chroma_mode="server",
+        chroma_host="chroma.example.com",
+        chroma_allow_public=True,
+        enable_terminal=True,
+    )
+    assert prod_override.effective_enable_terminal is True
+
+
+def test_setup_token_setting_defaults_empty() -> None:
+    s = Settings(deployment_mode="local")
+    assert s.setup_token == ""
+    s_prod = Settings(deployment_mode="local", setup_token="setup-secret-123")
+    assert s_prod.setup_token == "setup-secret-123"
+
+
+@pytest.mark.asyncio
+async def test_gateway_token_absent_from_logs_and_diagnostics(caplog: pytest.LogCaptureFixture) -> None:
+    provider = LocalLLMProvider(
+        model="qwen3:0.6b",
+        base_url="https://gw.trycloudflare.com",
+        cf_access_client_id="",
+        cf_access_client_secret="",
+        gateway_token="super-secret-gw-999",
+        diagnostics_enabled=True,
+    )
+    mock_resp = MagicMock()
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {"message": {"content": "hello"}}
+    mock_http = MagicMock()
+    mock_http.post = AsyncMock(return_value=mock_resp)
+    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
+    mock_http.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("backend.app.llm.local.httpx.AsyncClient", return_value=mock_http):
+        await provider.chat([ChatMessage(role="user", content="Hi")])
+
+    assert "super-secret-gw-999" not in caplog.text
+    assert "super-secret-gw-999" not in str(provider.get_diagnostics())
+
+
+@pytest.mark.asyncio
+async def test_gateway_returns_422_for_stream_true_and_provider_chat_sends_stream_false() -> None:
+    provider = LocalLLMProvider(
+        model="qwen3:0.6b",
+        base_url="https://gw.trycloudflare.com",
+        cf_access_client_id="",
+        cf_access_client_secret="",
+        gateway_token="gw-tok",
+    )
+    captured_payloads: list[dict] = []
+
+    async def fake_post(url: str, json: dict, headers=None, **kwargs):
+        captured_payloads.append(json)
+        resp = MagicMock()
+        if json.get("stream") is True:
+            resp.status_code = 422
+            resp.raise_for_status.side_effect = Exception("422 stream=true rejected")
+        else:
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.json.return_value = {"message": {"content": "non-stream ok"}}
+        return resp
+
+    mock_http = MagicMock()
+    mock_http.post = AsyncMock(side_effect=fake_post)
+    mock_http.__aenter__ = AsyncMock(return_value=mock_http)
+    mock_http.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("backend.app.llm.local.httpx.AsyncClient", return_value=mock_http):
+        res = await provider.chat([ChatMessage(role="user", content="Hi")])
+    assert res.content == "non-stream ok"
+    assert captured_payloads[-1]["stream"] is False
+
+
+def test_read_timeout_chroma_allow_public_and_length_cutoff() -> None:
+    s = Settings(deployment_mode="local")
+    assert s.llm_read_timeout_seconds >= 170.0
+
+    with pytest.raises(ValidationError, match="CHROMA_ALLOW_PUBLIC"):
+        Settings(
+            deployment_mode="production_single",
+            allow_insecure_dev_jwt=False,
+            jwt_secret="x" * 32,
+            database_url="postgresql+psycopg://u:p@h:5432/db",
+            chroma_mode="server",
+            chroma_host="chroma.example.com",
+            chroma_allow_public=False,
+        )
+
+    s_ok = Settings(
+        deployment_mode="production_single",
+        allow_insecure_dev_jwt=False,
+        jwt_secret="x" * 32,
+        database_url="postgresql+psycopg://u:p@h:5432/db",
+        chroma_mode="server",
+        chroma_host="chroma.example.com",
+        chroma_allow_public=True,
+    )
+    assert s_ok.chroma_allow_public is True

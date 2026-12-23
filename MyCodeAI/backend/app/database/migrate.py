@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -136,6 +137,10 @@ def _backup_sqlite_before_migrate(db_path: Path, *, keep: int | None = None) -> 
     return backup_path
 
 
+logger = logging.getLogger(__name__)
+_PG_MIGRATION_LOCK_ID = 8476001
+
+
 def ensure_migrated(target_engine: Engine, *, auto_migrate: bool = True) -> None:
     """Ensure target_engine is at Alembic head, or stamp verified pre-Alembic DBs."""
     dialect_name = target_engine.dialect.name
@@ -159,9 +164,14 @@ def ensure_migrated(target_engine: Engine, *, auto_migrate: bool = True) -> None
                 "and AUTO_MIGRATE is disabled. Run: python -m backend.app.database.migrate upgrade"
             )
 
+        logger.info("Skipping SQLite pre-migrate backup for dialect=%s", dialect_name)
         with target_engine.begin() as conn:
-            cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "head")
+            conn.execute(text(f"SELECT pg_advisory_lock({_PG_MIGRATION_LOCK_ID})"))
+            try:
+                cfg.attributes["connection"] = conn
+                command.upgrade(cfg, "head")
+            finally:
+                conn.execute(text(f"SELECT pg_advisory_unlock({_PG_MIGRATION_LOCK_ID})"))
         return
 
     with target_engine.connect() as conn:

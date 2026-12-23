@@ -113,6 +113,24 @@ class Settings(BaseSettings):
         if self.chroma_mode == "server" and not self.chroma_host.strip():
             raise ValueError("CHROMA_HOST must not be empty when CHROMA_MODE=server.")
 
+        if (
+            self.deployment_mode in {"production_single", "production_multi"}
+            and self.chroma_mode == "server"
+            and not self.chroma_allow_public
+        ):
+            host = self.chroma_host.strip().lower()
+            is_local = host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".internal") or host.endswith(".local")
+            if not is_local:
+                try:
+                    ip = ipaddress.ip_address(host)
+                    is_local = ip.is_private or ip.is_loopback
+                except ValueError:
+                    is_local = False
+            if not is_local:
+                raise ValueError(
+                    "Public CHROMA_HOST requires CHROMA_ALLOW_PUBLIC=true acknowledgement."
+                )
+
         if self.cookie_samesite == "none" and self.cookie_secure is not True:
             raise ValueError(
                 "COOKIE_SECURE=true is required when COOKIE_SAMESITE=none."
@@ -135,6 +153,17 @@ class Settings(BaseSettings):
     cf_access_client_id: str = ""
     cf_access_client_secret: str = ""
     ollama_gateway_token: str = ""
+    llm_streaming: bool = True
+    llm_read_timeout_seconds: float = 180.0
+    chroma_allow_public: bool = False
+    setup_token: str = ""
+    enable_terminal: bool | None = None
+
+    @property
+    def effective_enable_terminal(self) -> bool:
+        if self.enable_terminal is not None:
+            return self.enable_terminal
+        return self.deployment_mode == "local"
 
     # LLM settings
     llm_provider: str = "mock"

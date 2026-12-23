@@ -222,7 +222,7 @@ async def chat_stream(
 
         stream_gen = None
         try:
-            if hasattr(llm, "chat_stream"):
+            if hasattr(llm, "chat_stream") and settings.llm_streaming:
                 stream_gen = llm.chat_stream(prepared.messages)  # type: ignore[attr-defined]
                 async for delta in stream_gen:
                     if await raw_request.is_disconnected():

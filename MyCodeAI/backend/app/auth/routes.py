@@ -216,6 +216,14 @@ def setup_account(
     db: Session = Depends(get_db),
 ) -> AuthResponse:
     _validate_login_origin(request, settings)
+    if settings.deployment_mode in {"production_single", "production_multi"}:
+        expected_setup = settings.setup_token.strip()
+        supplied_setup = request.headers.get("x-setup-token", "").strip()
+        if not expected_setup or not supplied_setup or not hmac.compare_digest(supplied_setup, expected_setup):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Valid X-Setup-Token header is required in production.",
+            )
     user_count = db.query(User).count()
     if user_count > 0 and not settings.allow_registration:
         raise HTTPException(

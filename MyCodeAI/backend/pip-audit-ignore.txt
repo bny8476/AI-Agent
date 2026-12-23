@@ -1,6 +1,6 @@
 # Documented pip-audit allowlist (verified 2026-12-21)
 # Unfixed entries are re-reviewed monthly.
-# No-fix upstream advisories:
+# No-fix upstream advisories (chromadb entries: server mode only; do not expose Chroma server publicly):
 PYSEC-2026-311    # chromadb 1.5.9 - no fix version available (2026-12-21)
 PYSEC-2026-3813   # chromadb 1.5.9 - no fix version available (2026-12-21)
 PYSEC-2026-3814   # chromadb 1.5.9 - no fix version available (2026-12-21)
