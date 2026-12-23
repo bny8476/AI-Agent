@@ -2,9 +2,8 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import ValidationError
-
 from fastapi import Response
+from pydantic import ValidationError
 from starlette.requests import Request
 
 from backend.app.auth.routes import _delete_auth_cookies, _set_auth_cookie, _set_csrf_cookie
@@ -102,6 +101,7 @@ async def test_local_llm_provider_sends_cf_access_headers_on_chat_and_stream() -
         base_url="https://ollama.example.com",
         cf_access_client_id="test-client-id",
         cf_access_client_secret="test-client-secret",
+        gateway_token="",
     )
 
     mock_response = MagicMock()
@@ -156,7 +156,11 @@ def test_ollama_embedding_client_cf_access_incomplete_raises() -> None:
 @pytest.mark.asyncio
 async def test_ollama_embedding_client_headers_single_batch_and_errors() -> None:
     # 1. No credentials -> headers=None
-    local_client = OllamaEmbeddingClient(cf_access_client_id="", cf_access_client_secret="")
+    local_client = OllamaEmbeddingClient(
+        cf_access_client_id="",
+        cf_access_client_secret="",
+        gateway_token="",
+    )
     mock_resp = MagicMock()
     mock_resp.raise_for_status = MagicMock()
     mock_resp.json.return_value = {"embeddings": [[0.1, 0.2]]}
@@ -177,6 +181,7 @@ async def test_ollama_embedding_client_headers_single_batch_and_errors() -> None
         batch_size=2,
         cf_access_client_id="embed-id",
         cf_access_client_secret="embed-secret-xyz",
+        gateway_token="",
     )
     mock_resp.json.return_value = {"embeddings": [[0.1], [0.2]]}
     with patch("backend.app.rag.embeddings.httpx.AsyncClient", return_value=mock_http):
