@@ -108,14 +108,14 @@ def test_ensure_migrated_postgresql_skips_sqlite_and_respects_auto_migrate(
     fake_engine.begin.return_value = nullcontext(MagicMock())
 
     fake_script = MagicMock()
-    fake_script.get_current_head.return_value = "0002_conversations_pinned_not_null"
+    fake_script.get_current_head.return_value = "0002_conversations_pinned"
     monkeypatch.setattr(migrate.ScriptDirectory, "from_config", lambda cfg: fake_script)
 
     # 1. Current schema -> no upgrade
     monkeypatch.setattr(
         migrate.MigrationContext,
         "configure",
-        lambda conn: MagicMock(get_current_revision=lambda: "0002_conversations_pinned_not_null"),
+        lambda conn: MagicMock(get_current_revision=lambda: "0002_conversations_pinned"),
     )
     upgrade_calls: list[str] = []
     monkeypatch.setattr(migrate.command, "upgrade", lambda cfg, rev: upgrade_calls.append(rev))
@@ -171,7 +171,7 @@ def test_ensure_migrated_postgresql_passes_connection_to_alembic(
     fake_engine.begin.return_value = nullcontext(begin_conn)
 
     fake_script = MagicMock()
-    fake_script.get_current_head.return_value = "0002_conversations_pinned_not_null"
+    fake_script.get_current_head.return_value = "0002_conversations_pinned"
     monkeypatch.setattr(migrate.ScriptDirectory, "from_config", lambda cfg: fake_script)
     monkeypatch.setattr(
         migrate.MigrationContext,

@@ -66,13 +66,26 @@ class AuthResponse(BaseModel):
     user: UserOut
 
 
+def _auth_cookie_secure(settings: Settings) -> bool:
+    if settings.cookie_secure is not None:
+        return settings.cookie_secure
+    return settings.app_env.lower() == "production"
+
+
+def _csrf_cookie_secure(request: Request, settings: Settings) -> bool:
+    if settings.cookie_secure is not None:
+        return settings.cookie_secure
+    return request.url.scheme == "https"
+
+
 def _set_auth_cookie(response: Response, token: str, settings: Settings) -> None:
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
-        samesite="lax",
-        secure=settings.app_env.lower() == "production",
+        samesite=settings.cookie_samesite,
+        secure=_auth_cookie_secure(settings),
+        domain=settings.cookie_domain or None,
         max_age=settings.jwt_expire_minutes * 60,
         path="/",
     )
@@ -101,14 +114,46 @@ def verify_csrf_token(token: str, settings: Settings) -> bool:
     return hmac.compare_digest(sig, expected_sig)
 
 
-def _set_csrf_cookie(response: Response, request: Request, token: str) -> None:
+def _set_csrf_cookie(
+    response: Response,
+    request: Request,
+    token: str,
+    settings: Optional[Settings] = None,
+) -> None:
+    resolved = settings or get_settings()
     response.set_cookie(
         key="csrf_token",
         value=token,
         httponly=False,
-        samesite="lax",
-        secure=request.url.scheme == "https",
+        samesite=resolved.cookie_samesite,
+        secure=_csrf_cookie_secure(request, resolved),
+        domain=resolved.cookie_domain or None,
         path="/",
+    )
+
+
+def _delete_auth_cookies(
+    response: Response,
+    request: Request,
+    settings: Optional[Settings] = None,
+) -> None:
+    resolved = settings or get_settings()
+    domain = resolved.cookie_domain or None
+    response.delete_cookie(
+        "access_token",
+        path="/",
+        httponly=True,
+        samesite=resolved.cookie_samesite,
+        secure=_auth_cookie_secure(resolved),
+        domain=domain,
+    )
+    response.delete_cookie(
+        "csrf_token",
+        path="/",
+        httponly=False,
+        samesite=resolved.cookie_samesite,
+        secure=_csrf_cookie_secure(request, resolved),
+        domain=domain,
     )
 
 
@@ -337,8 +382,7 @@ def logout(
     current_user.token_version += 1
     db.add(current_user)
     db.commit()
-    response.delete_cookie("access_token", path="/")
-    response.delete_cookie("csrf_token", path="/", samesite="lax", secure=request.url.scheme == "https")
+    _delete_auth_cookies(response, request)
     return {"status": "logged_out"}
 
 
@@ -574,10 +618,7 @@ def delete_me(
         )
 
     if current_user.deletion_requested_at is not None:
-        response.delete_cookie("access_token", path="/")
-        response.delete_cookie(
-            "csrf_token", path="/", samesite="lax", secure=request.url.scheme == "https"
-        )
+        _delete_auth_cookies(response, request)
         return {"status": "deletion_pending"}
 
     current_user.is_active = False
@@ -587,18 +628,12 @@ def delete_me(
     db.commit()
 
     ok, reason = cleanup_user_account(current_user.user_id, db)
-    response.delete_cookie("access_token", path="/")
-    response.delete_cookie(
-        "csrf_token", path="/", samesite="lax", secure=request.url.scheme == "https"
-    )
+    _delete_auth_cookies(response, request)
     if not ok:
         from fastapi.responses import JSONResponse
 
         res = JSONResponse({"status": "deletion_pending", "detail": reason}, status_code=202)
-        res.delete_cookie("access_token", path="/")
-        res.delete_cookie(
-            "csrf_token", path="/", samesite="lax", secure=request.url.scheme == "https"
-        )
+        _delete_auth_cookies(res, request)
         return res
     return {"status": "account_deleted"}
 

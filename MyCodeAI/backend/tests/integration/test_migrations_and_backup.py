@@ -23,7 +23,7 @@ def test_fresh_db_upgrades_to_head_and_is_idempotent(tmp_path: Path):
 
     with eng.connect() as conn:
         rev = MigrationContext.configure(conn).get_current_revision()
-        assert rev == "0002_conversations_pinned_not_null"
+        assert rev == "0002_conversations_pinned"
         diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
         assert diff == []
         jm = conn.execute(text("PRAGMA journal_mode")).fetchone()[0]
@@ -41,7 +41,7 @@ def test_pre_alembic_db_stamps_and_missing_column_fails(tmp_path: Path):
     Base.metadata.create_all(bind=eng)
     ensure_migrated(eng, auto_migrate=True)
     with eng.connect() as conn:
-        assert MigrationContext.configure(conn).get_current_revision() == "0002_conversations_pinned_not_null"
+        assert MigrationContext.configure(conn).get_current_revision() == "0002_conversations_pinned"
     eng.dispose()
 
     bad_db = tmp_path / "missing_col.db"

@@ -63,6 +63,10 @@ def create_dialect_engine(database_url: str):
         return eng
     return create_engine(
         database_url,
+        pool_size=3,
+        max_overflow=5,
+        pool_timeout=30,
+        pool_recycle=1800,
         pool_pre_ping=True,
     )
 

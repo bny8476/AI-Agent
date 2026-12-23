@@ -38,11 +38,44 @@ class OllamaEmbeddingClient(EmbeddingClient):
         base_url: str = "http://localhost:11434",
         timeout_seconds: int = 30,
         batch_size: int = 16,
+        cf_access_client_id: str | None = None,
+        cf_access_client_secret: str | None = None,
+        gateway_token: str | None = None,
     ) -> None:
         self._model = model
         self._base_url = (base_url or "http://localhost:11434").rstrip("/")
         self._timeout = timeout_seconds
         self._batch_size = max(1, batch_size)
+        if cf_access_client_id is None and cf_access_client_secret is None:
+            from backend.app.config.settings import get_settings
+
+            settings = get_settings()
+            cf_id = settings.cf_access_client_id.strip()
+            cf_secret = settings.cf_access_client_secret.strip()
+            gw_token = settings.ollama_gateway_token.strip() if gateway_token is None else gateway_token.strip()
+        else:
+            cf_id = (cf_access_client_id or "").strip()
+            cf_secret = (cf_access_client_secret or "").strip()
+            if gateway_token is None:
+                from backend.app.config.settings import get_settings
+
+                gw_token = get_settings().ollama_gateway_token.strip()
+            else:
+                gw_token = gateway_token.strip()
+        if bool(cf_id) != bool(cf_secret):
+            raise ValueError(
+                "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set or both be empty."
+            )
+        self._cf_access_headers: dict[str, str] = (
+            {
+                "CF-Access-Client-Id": cf_id,
+                "CF-Access-Client-Secret": cf_secret,
+            }
+            if cf_id and cf_secret
+            else {}
+        )
+        if gw_token:
+            self._cf_access_headers["Authorization"] = f"Bearer {gw_token}"
 
     async def embed_text(self, text: str) -> List[float]:
         vectors = await self.embed_texts([text])
@@ -65,7 +98,11 @@ class OllamaEmbeddingClient(EmbeddingClient):
                 batch = texts[start : start + self._batch_size]
                 payload = {"model": self._model, "input": batch}
                 try:
-                    response = await client.post(url, json=payload)
+                    response = await client.post(
+                        url,
+                        json=payload,
+                        headers=self._cf_access_headers or None,
+                    )
                     response.raise_for_status()
                     data = response.json()
                 except httpx.TimeoutException as exc:

@@ -118,6 +118,9 @@ class LocalLLMProvider(LLMProvider):
         think: bool = False,
         diagnostics_enabled: bool = False,
         max_diagnostics: int = 20,
+        cf_access_client_id: str | None = None,
+        cf_access_client_secret: str | None = None,
+        gateway_token: str | None = None,
     ) -> None:
         self._model = model
         self._base_url = (base_url or "http://localhost:11434").rstrip("/")
@@ -127,6 +130,36 @@ class LocalLLMProvider(LLMProvider):
         self._think = think
         self._diagnostics_enabled = diagnostics_enabled
         self._diagnostics: deque[dict[str, Any]] = deque(maxlen=max(1, max_diagnostics))
+        if cf_access_client_id is None and cf_access_client_secret is None:
+            from backend.app.config.settings import get_settings
+
+            settings = get_settings()
+            cf_id = settings.cf_access_client_id.strip()
+            cf_secret = settings.cf_access_client_secret.strip()
+            gw_token = settings.ollama_gateway_token.strip() if gateway_token is None else gateway_token.strip()
+        else:
+            cf_id = (cf_access_client_id or "").strip()
+            cf_secret = (cf_access_client_secret or "").strip()
+            if gateway_token is None:
+                from backend.app.config.settings import get_settings
+
+                gw_token = get_settings().ollama_gateway_token.strip()
+            else:
+                gw_token = gateway_token.strip()
+        if bool(cf_id) != bool(cf_secret):
+            raise ValueError(
+                "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set or both be empty."
+            )
+        self._cf_access_headers: dict[str, str] = (
+            {
+                "CF-Access-Client-Id": cf_id,
+                "CF-Access-Client-Secret": cf_secret,
+            }
+            if cf_id and cf_secret
+            else {}
+        )
+        if gw_token:
+            self._cf_access_headers["Authorization"] = f"Bearer {gw_token}"
 
     def get_diagnostics(self) -> List[dict[str, Any]]:
         """Return bounded in-memory diagnostic records (empty when disabled)."""
@@ -177,7 +210,11 @@ class LocalLLMProvider(LLMProvider):
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(url, json=payload)
+                response = await client.post(
+                    url,
+                    json=payload,
+                    headers=self._cf_access_headers or None,
+                )
                 response.raise_for_status()
                 data = response.json()
         except httpx.TimeoutException as exc:
@@ -245,7 +282,12 @@ class LocalLLMProvider(LLMProvider):
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", url, json=payload) as response:
+                async with client.stream(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers=self._cf_access_headers or None,
+                ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
                         stripped = line.strip()

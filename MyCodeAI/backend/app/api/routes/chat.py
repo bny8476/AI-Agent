@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from backend.app.agent.chat_agent import ChatAgent
 from backend.app.api.dependencies import (
@@ -22,6 +23,12 @@ from backend.app.llm.base import (
     LLMProvider,
     LLMProviderUnavailableError,
     LLMTimeoutError,
+)
+from backend.app.llm.queue import (
+    InferenceDuplicateUserError,
+    InferenceQueueFullError,
+    InferenceQueueTimeoutError,
+    inference_queue,
 )
 from backend.app.models.chat import (
     ChatRequest,
@@ -84,15 +91,22 @@ async def chat(
 
     t_req = time.perf_counter()
     try:
-        prepared, result = await harness.run_turn(
-            request=request,
-            current_user=current_user,
-            settings=settings,
-            llm=llm,
-            retrieval=retrieval,
-            manager=manager,
-            request_id=request_id,
-        )
+        async with inference_queue.slot(current_user.user_id):
+            prepared, result = await harness.run_turn(
+                request=request,
+                current_user=current_user,
+                settings=settings,
+                llm=llm,
+                retrieval=retrieval,
+                manager=manager,
+                request_id=request_id,
+            )
+    except InferenceDuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except InferenceQueueFullError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except InferenceQueueTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
         logger.info(
             "llm_request_completed request_id=%s total_elapsed=%.2fs",
             request_id,
@@ -131,6 +145,20 @@ async def chat(
     )
 
 
+class _SlotStreamingResponse(StreamingResponse):
+    """StreamingResponse that guarantees one-time cleanup even if body iteration never starts."""
+
+    def __init__(self, *args: object, on_cleanup: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_cleanup = on_cleanup
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._on_cleanup()
+
+
 def _sse_event(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -146,16 +174,37 @@ async def chat_stream(
     manager: ProjectManager = Depends(get_project_manager),
 ) -> StreamingResponse:
     request_id = str(uuid.uuid4())
-    harness = AgentHarness()
-    prepared = await harness.prepare_turn(
-        request=request,
-        current_user=current_user,
-        settings=settings,
-        llm=llm,
-        retrieval=retrieval,
-        manager=manager,
-        request_id=request_id,
-    )
+    try:
+        await inference_queue.acquire(current_user.user_id)
+    except InferenceDuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except InferenceQueueFullError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except InferenceQueueTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
+
+    released = False
+
+    async def release_once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            await inference_queue.release(current_user.user_id)
+
+    try:
+        harness = AgentHarness()
+        prepared = await harness.prepare_turn(
+            request=request,
+            current_user=current_user,
+            settings=settings,
+            llm=llm,
+            retrieval=retrieval,
+            manager=manager,
+            request_id=request_id,
+        )
+    except BaseException:
+        await release_once()
+        raise
 
     async def event_generator():
         yield _sse_event(
@@ -196,11 +245,15 @@ async def chat_stream(
         except (LLMConfigurationError, LLMTimeoutError, LLMProviderUnavailableError) as exc:
             yield _sse_event({"type": "error", "detail": str(exc)})
         finally:
-            if stream_gen is not None and hasattr(stream_gen, "aclose"):
-                await stream_gen.aclose()
+            try:
+                if stream_gen is not None and hasattr(stream_gen, "aclose"):
+                    await stream_gen.aclose()
+            finally:
+                await release_once()
 
-    return StreamingResponse(
+    return _SlotStreamingResponse(
         event_generator(),
+        on_cleanup=release_once,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -112,11 +112,29 @@ class Settings(BaseSettings):
 
         if self.chroma_mode == "server" and not self.chroma_host.strip():
             raise ValueError("CHROMA_HOST must not be empty when CHROMA_MODE=server.")
+
+        if self.cookie_samesite == "none" and self.cookie_secure is not True:
+            raise ValueError(
+                "COOKIE_SECURE=true is required when COOKIE_SAMESITE=none."
+            )
+
+        has_cf_id = bool(self.cf_access_client_id.strip())
+        has_cf_secret = bool(self.cf_access_client_secret.strip())
+        if has_cf_id != has_cf_secret:
+            raise ValueError(
+                "CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set or both be empty."
+            )
         return self
     backend_host: str = "127.0.0.1"
     allowed_hosts: str = "localhost,127.0.0.1,[::1]"
     backend_port: int = 8000
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    cookie_secure: bool | None = None
+    cookie_domain: str | None = None
+    cf_access_client_id: str = ""
+    cf_access_client_secret: str = ""
+    ollama_gateway_token: str = ""
 
     # LLM settings
     llm_provider: str = "mock"
