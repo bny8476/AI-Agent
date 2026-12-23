@@ -191,6 +191,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://mycodeai:testpassword@localhost:5432/mycodeai
       TEST_REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET: "ci-test-only-jwt-secret-key-at-least-32-chars"
       PYTHONPATH: .
     steps:
       - uses: actions/checkout@v4
