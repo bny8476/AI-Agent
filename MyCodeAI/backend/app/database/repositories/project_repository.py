@@ -5,7 +5,7 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from backend.app.database.models import Project
+from backend.app.database.models import Project, User
 
 
 class ProjectRepository:
@@ -55,9 +55,12 @@ class ProjectRepository:
             pid = item.get("project_id")
             if not pid or self.get_project(pid) is not None:
                 continue
+            uid = item.get("owner_id") or default_owner_id
+            if self._db.get(User, uid) is None:
+                continue
             proj = Project(
                 project_id=pid,
-                user_id=item.get("owner_id") or default_owner_id,
+                user_id=uid,
                 name=item.get("name", "Migrated Project"),
                 workspace_path=item.get("workspace_path", ""),
             )
