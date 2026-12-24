@@ -202,6 +202,7 @@ def auth_status(
         _set_csrf_cookie(response, request, generate_csrf_token(settings))
     return {
         "needs_setup": user_count == 0,
+        "setup_token_required": (user_count == 0) and bool((settings.setup_token or "").strip()),
         "authenticated": user_out is not None,
         "user": user_out,
     }

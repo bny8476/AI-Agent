@@ -6,11 +6,17 @@ import "../SignIn/SignInPage.css";
 interface SignUpPageProps {
   onSignUp: (user: { name: string; provider: string }) => void;
   onSwitchToSignIn: () => void;
+  setupTokenRequired?: boolean;
 }
 
-export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
+export function SignUpPage({
+  onSignUp,
+  onSwitchToSignIn,
+  setupTokenRequired = false,
+}: SignUpPageProps) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,11 +34,17 @@ export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await setupAccount({ username, password, email: username });
+      const res = await setupAccount({
+        username,
+        password,
+        email: username,
+        setupToken: setupTokenRequired ? setupToken : undefined,
+      });
       onSignUp({ name: res.user.username, provider: "password" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed.");
     } finally {
+      setSetupToken("");
       setLoading(false);
     }
   }
@@ -109,6 +121,17 @@ export function SignUpPage({ onSignUp, onSwitchToSignIn }: SignUpPageProps) {
                 {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
               </button>
             </div>
+            {setupTokenRequired && (
+              <input
+                type="password"
+                placeholder="Setup token"
+                aria-label="Setup token"
+                autoComplete="off"
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+                required
+              />
+            )}
             <button type="submit" className="signup-continue-btn" disabled={loading}>
               {loading ? "Creating account..." : "Continue"}
             </button>

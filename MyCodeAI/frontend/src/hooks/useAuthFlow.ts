@@ -7,6 +7,7 @@ export type AuthView = "none" | "signin" | "signup" | "verify" | "otp" | "setup"
 export function useAuthFlow() {
   const [authState, setAuthState] = useState<AuthState>("loading");
   const isAuthenticated = authState === "authenticated";
+  const [setupTokenRequired, setSetupTokenRequired] = useState(false);
   const [authView, setAuthView] = useState<AuthView>("none");
   const [pendingEmail, setPendingEmail] = useState("");
   const [authUserName, setAuthUserName] = useState("");
@@ -16,6 +17,7 @@ export function useAuthFlow() {
     fetchAuthStatus()
       .then((res) => {
         if (!active) return;
+        setSetupTokenRequired(Boolean(res.setup_token_required));
         setAuthState(res.authenticated ? "authenticated" : "unauthenticated");
       })
       .catch(() => {
@@ -53,6 +55,7 @@ export function useAuthFlow() {
     authState,
     setAuthState,
     isAuthenticated,
+    setupTokenRequired,
     authView,
     setAuthView,
     pendingEmail,

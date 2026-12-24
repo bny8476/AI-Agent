@@ -46,6 +46,7 @@ export function clearAuthToken(): void {}
 
 export async function fetchAuthStatus(): Promise<{
   needs_setup: boolean;
+  setup_token_required?: boolean;
   authenticated: boolean;
   user: AuthUser | null;
 }> {
@@ -56,6 +57,7 @@ export async function fetchAuthStatus(): Promise<{
   if (!res.ok) throw new Error(`Auth status failed (${res.status})`);
   return res.json() as Promise<{
     needs_setup: boolean;
+    setup_token_required?: boolean;
     authenticated: boolean;
     user: AuthUser | null;
   }>;
@@ -65,15 +67,25 @@ export async function setupAccount(payload: {
   username: string;
   password: string;
   email?: string;
+  setupToken?: string;
 }): Promise<AuthResponse> {
+  const { setupToken, ...bodyPayload } = payload;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const trimmedToken = setupToken?.trim();
+  if (trimmedToken) {
+    headers["X-Setup-Token"] = trimmedToken;
+  }
   const res = await fetch(`${API_BASE}/auth/setup`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     credentials: "include",
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
   });
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { detail?: string };
+    if (res.status === 403) {
+      throw new Error(body.detail || "Invalid or missing setup token (403).");
+    }
     throw new Error(body.detail || `Setup failed (${res.status})`);
   }
   const data = (await res.json()) as AuthResponse;

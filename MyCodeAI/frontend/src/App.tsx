@@ -233,6 +233,7 @@ export default function App() {
     authState,
     setAuthState,
     isAuthenticated,
+    setupTokenRequired,
     authView,
     setAuthView,
     pendingEmail,
@@ -1538,6 +1539,7 @@ setSelectedProjectId(projectIdByName[project] ?? null);
     return (
       <Suspense fallback={authFallback}>
         <SignUpPage
+          setupTokenRequired={setupTokenRequired}
           onSignUp={(u) => {
             setPendingEmail(u.name);
             setAuthView("verify");
