@@ -127,6 +127,7 @@ class ChromaVectorStore(VectorStore):
 
     def __init__(self, persist_dir: str | Path | None = None) -> None:
         try:
+            is_server_mode = False
             if persist_dir is not None:
                 self._persist_dir = Path(persist_dir)
                 self._persist_dir.mkdir(parents=True, exist_ok=True)
@@ -134,6 +135,7 @@ class ChromaVectorStore(VectorStore):
             else:
                 settings = get_settings()
                 if settings.chroma_mode == "server":
+                    is_server_mode = True
                     token = settings.chroma_auth_token.strip()
                     headers = {"Authorization": f"Bearer {token}"} if token else None
                     self._client = chromadb.HttpClient(
@@ -147,13 +149,19 @@ class ChromaVectorStore(VectorStore):
                     self._persist_dir.mkdir(parents=True, exist_ok=True)
                     self._client = chromadb.PersistentClient(path=str(self._persist_dir))
 
-            self._collections = {
-                name: self._client.get_or_create_collection(
-                    name=name,
-                    metadata={"hnsw:space": "cosine"},
-                )
-                for name in ALLOWED_COLLECTIONS
-            }
+            if is_server_mode:
+                self._collections = {
+                    name: self._client.get_collection(name=name)
+                    for name in ALLOWED_COLLECTIONS
+                }
+            else:
+                self._collections = {
+                    name: self._client.get_or_create_collection(
+                        name=name,
+                        metadata={"hnsw:space": "cosine"},
+                    )
+                    for name in ALLOWED_COLLECTIONS
+                }
         except Exception as exc:
             raise VectorStoreError("Failed to initialize vector store.") from exc
 

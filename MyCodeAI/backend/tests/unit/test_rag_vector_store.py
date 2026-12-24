@@ -140,3 +140,86 @@ def test_validation_rejects_invalid_inputs(tmp_path) -> None:
 
     # Empty collection returns []
     assert store.query_similar(DOCUMENTS_COLLECTION, [1.0, 0.0], user_id="u1") == []
+
+
+
+def test_server_mode_uses_get_collection_only(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.rag import vector_store as vs
+
+    calls = {"get": [], "get_or_create": [], "create": []}
+
+    class FakeHttpClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def get_collection(self, *, name: str):
+            calls["get"].append(name)
+            return SimpleNamespace(name=name)
+
+        def get_or_create_collection(self, **kwargs):
+            calls["get_or_create"].append(kwargs)
+            raise AssertionError("get_or_create_collection must not be called in server mode")
+
+        def create_collection(self, **kwargs):
+            calls["create"].append(kwargs)
+            raise AssertionError("create_collection must not be called in server mode")
+
+    monkeypatch.setattr(
+        vs,
+        "get_settings",
+        lambda: SimpleNamespace(
+            chroma_mode="server",
+            chroma_auth_token="tok",
+            chroma_host="127.0.0.1",
+            chroma_port=8000,
+            chroma_ssl=False,
+        ),
+    )
+    monkeypatch.setattr(vs.chromadb, "HttpClient", FakeHttpClient)
+
+    store = vs.ChromaVectorStore()
+    assert set(calls["get"]) == {DOCUMENTS_COLLECTION, CODE_COLLECTION}
+    assert calls["get_or_create"] == []
+    assert calls["create"] == []
+    assert store._get_collection(DOCUMENTS_COLLECTION).name == DOCUMENTS_COLLECTION
+    assert store._get_collection(CODE_COLLECTION).name == CODE_COLLECTION
+
+
+@pytest.mark.parametrize("missing_name", [DOCUMENTS_COLLECTION, CODE_COLLECTION])
+def test_server_mode_missing_collection_raises_without_creating(monkeypatch, missing_name: str) -> None:
+    from types import SimpleNamespace
+
+    from backend.app.rag import vector_store as vs
+
+    class FakeHttpClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def get_collection(self, *, name: str):
+            if name == missing_name:
+                raise RuntimeError(f"Collection {name} does not exist")
+            return SimpleNamespace(name=name)
+
+        def get_or_create_collection(self, **kwargs):
+            raise AssertionError("get_or_create_collection must not be called")
+
+        def create_collection(self, **kwargs):
+            raise AssertionError("create_collection must not be called")
+
+    monkeypatch.setattr(
+        vs,
+        "get_settings",
+        lambda: SimpleNamespace(
+            chroma_mode="server",
+            chroma_auth_token="",
+            chroma_host="127.0.0.1",
+            chroma_port=8000,
+            chroma_ssl=False,
+        ),
+    )
+    monkeypatch.setattr(vs.chromadb, "HttpClient", FakeHttpClient)
+
+    with pytest.raises(vs.VectorStoreError, match="Failed to initialize vector store"):
+        vs.ChromaVectorStore()
