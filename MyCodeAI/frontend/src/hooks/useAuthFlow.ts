@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchAuthStatus } from "../services/auth";
+import { fetchAuthStatus, fetchMe } from "../services/auth";
 
 export type AuthState = "loading" | "authenticated" | "unauthenticated";
 export type AuthView = "none" | "signin" | "signup" | "verify" | "otp" | "setup";
@@ -35,10 +35,7 @@ export function useAuthFlow() {
       return;
     }
     let active = true;
-    fetch("/api/auth/me", {
-      credentials: "include",
-    })
-      .then((r) => (r.ok ? r.json() : null))
+    fetchMe()
       .then((data) => {
         if (!active || !data?.username) return;
         setAuthUserName(data.username);
