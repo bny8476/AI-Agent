@@ -27,7 +27,14 @@ def _make_fake_client() -> tuple[MagicMock, list[tuple[str, dict[str, Any]]]]:
         col.count.return_value = 0
         return col
 
+    def fake_get(name: str) -> MagicMock:
+        created.append((name, {}))
+        col = MagicMock()
+        col.count.return_value = 0
+        return col
+
     client.get_or_create_collection.side_effect = fake_get_or_create
+    client.get_collection.side_effect = fake_get
     return client, created
 
 

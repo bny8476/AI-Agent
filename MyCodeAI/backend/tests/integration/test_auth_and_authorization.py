@@ -95,3 +95,27 @@ def test_user_cannot_access_another_users_conversation() -> None:
         headers={"Authorization": f"Bearer {alice_token}"},
     )
     assert alice_get.status_code == 200
+
+
+
+def test_auth_status_setup_token_required(monkeypatch) -> None:
+    from backend.app.database.connection import SessionLocal
+    from backend.app.database.models import User
+
+    with SessionLocal() as db:
+        db.query(User).delete()
+        db.commit()
+
+    client = TestClient(app)
+    monkeypatch.setenv("SETUP_TOKEN", "test-setup-token-value")
+    get_settings.cache_clear()
+    try:
+        r = client.get("/api/auth/status")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["needs_setup"] is True
+        assert body["setup_token_required"] is True
+        assert "test-setup-token-value" not in str(body)
+    finally:
+        monkeypatch.delenv("SETUP_TOKEN", raising=False)
+        get_settings.cache_clear()

@@ -150,10 +150,15 @@ class ChromaVectorStore(VectorStore):
                     self._client = chromadb.PersistentClient(path=str(self._persist_dir))
 
             if is_server_mode:
-                self._collections = {
-                    name: self._client.get_collection(name=name)
-                    for name in ALLOWED_COLLECTIONS
-                }
+                try:
+                    self._collections = {
+                        name: self._client.get_collection(name=name)
+                        for name in ALLOWED_COLLECTIONS
+                    }
+                except Exception as exc:
+                    raise VectorStoreError(
+                        "Failed to initialize vector store: collection missing: run init_chroma"
+                    ) from exc
             else:
                 self._collections = {
                     name: self._client.get_or_create_collection(
@@ -162,6 +167,8 @@ class ChromaVectorStore(VectorStore):
                     )
                     for name in ALLOWED_COLLECTIONS
                 }
+        except VectorStoreError:
+            raise
         except Exception as exc:
             raise VectorStoreError("Failed to initialize vector store.") from exc
 

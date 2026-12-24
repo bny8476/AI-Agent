@@ -17,3 +17,5 @@
 - **Terminal routes (`/api/terminal/*`)**: Disabled by default in production (`ENABLE_TERMINAL=false`).
 - **SSE Streaming (`POST /api/chat/stream`)**: Set `LLM_STREAMING=false` when using Cloudflare Quick Tunnel / `ollama_gateway.py` (Cloudflare has a ~100s proxy timeout; keep `num_predict` at `256`–`512` for gateway mode).
 - **PC Availability**: Chat and RAG embeddings require your Windows PC, Ollama, `ollama_gateway.py`, and `cloudflared` to be running.
+
+- **ChromaDB Server Initialization:** Run `python -m backend.app.rag.init_chroma` once to pre-provision `rag_documents` and `rag_code` (server mode uses lookup-only `get_collection()` at runtime).
