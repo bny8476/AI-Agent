@@ -55,7 +55,7 @@ def test_run_project_tests_pass_fail_and_security(tmp_path: Path) -> None:
     fail = run_project_tests(
         proj.project_id,
         owner_id="u1",
-        command=[sys.executable, "-c", "import sys; sys.exit(2)"],
+        command=[sys.executable, "-c", "raise SystemExit(2)"],
         manager=manager,
     )
     assert fail.status == "failed"
