@@ -840,6 +840,36 @@ _ACTION_FALLBACK_CATEGORIES: List[tuple[tuple[str, ...], List[str]]] = [
 ]
 
 
+def _select_handler_line(lines: List[str], message: str) -> Optional[str]:
+    """Select the most relevant event-handler or arrow-function line deterministically."""
+    patterns = _action_fallback_patterns(message)
+    if patterns:
+        # Priority 1: line matching an action-specific pattern (handles quote/whitespace variants)
+        normalized_events = []
+        for pat in patterns:
+            m = re.search(r"addEventListener\(\s*['\"]([A-Za-z0-9_-]+)['\"]", pat)
+            if m:
+                normalized_events.append(m.group(1))
+        for ln in lines:
+            if any(pat in ln for pat in patterns):
+                return ln
+            for ev in normalized_events:
+                if re.search(rf"addEventListener\(\s*['\"]{re.escape(ev)}['\"]", ln):
+                    return ln
+
+    # Priority 2: first addEventListener line
+    for ln in lines:
+        if "addEventListener" in ln:
+            return ln
+
+    # Priority 3: first arrow-function line
+    for ln in lines:
+        if "=>" in ln:
+            return ln
+
+    return None
+
+
 def _action_fallback_patterns(message: str) -> List[str]:
     """Return ordered search_code patterns for action-oriented queries, or []."""
     tokens = set(re.findall(r"[a-z]+", message.lower()))
@@ -1212,10 +1242,7 @@ async def codex(
                     and not pre_out.startswith("Error:")
                 ):
                     lines = pre_out.splitlines()
-                    handler_line = next(
-                        (ln for ln in lines if "addEventListener" in ln or "=>" in ln),
-                        None,
-                    )
+                    handler_line = _select_handler_line(lines, request.message)
                     if handler_line:
                         expanded = _extract_handler_window(workspace_root, handler_line)
                         if expanded:
