@@ -43,6 +43,77 @@ def _read_file_tool(workspace_root: str | Path, relative_path: str, max_bytes: i
     return raw.decode("utf-8", errors="replace")
 
 
+def _require_str(value: Any, field: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"Argument '{field}' must be a string.")
+    return value
+
+
+def _require_int_in_range(value: Any, field: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"Argument '{field}' must be an integer.")
+    if not (minimum <= value <= maximum):
+        raise ValueError(f"Argument '{field}' must be between {minimum} and {maximum}.")
+    return value
+
+
+def _validate_tool_args(name: str, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    allowed_keys: Dict[str, set[str]] = {
+        "search_files": {"query", "max_results"},
+        "search_code": {"query", "case_sensitive", "max_results"},
+        "search_symbols": {"query", "max_results"},
+        "read_file": {"relative_path", "max_bytes"},
+        "run_command": {"args", "timeout_seconds"},
+    }
+    expected = allowed_keys.get(name)
+    if expected is not None:
+        unexpected = set(kwargs.keys()) - expected
+        if unexpected:
+            raise ValueError(f"Unexpected argument(s) for tool '{name}': {sorted(unexpected)}")
+
+    validated: Dict[str, Any] = {}
+    if name == "search_files":
+        if "query" in kwargs:
+            validated["query"] = _require_str(kwargs["query"], "query")
+        if "max_results" in kwargs:
+            validated["max_results"] = _require_int_in_range(kwargs["max_results"], "max_results", 1, 200)
+    elif name == "search_code":
+        if "query" not in kwargs:
+            raise ValueError("Missing required argument 'query' for tool 'search_code'.")
+        validated["query"] = _require_str(kwargs["query"], "query")
+        if "case_sensitive" in kwargs:
+            if not isinstance(kwargs["case_sensitive"], bool):
+                raise TypeError("Argument 'case_sensitive' must be a boolean.")
+            validated["case_sensitive"] = kwargs["case_sensitive"]
+        if "max_results" in kwargs:
+            validated["max_results"] = _require_int_in_range(kwargs["max_results"], "max_results", 1, 200)
+    elif name == "search_symbols":
+        if "query" not in kwargs:
+            raise ValueError("Missing required argument 'query' for tool 'search_symbols'.")
+        validated["query"] = _require_str(kwargs["query"], "query")
+        if "max_results" in kwargs:
+            validated["max_results"] = _require_int_in_range(kwargs["max_results"], "max_results", 1, 200)
+    elif name == "read_file":
+        if "relative_path" not in kwargs:
+            raise ValueError("Missing required argument 'relative_path' for tool 'read_file'.")
+        validated["relative_path"] = _require_str(kwargs["relative_path"], "relative_path")
+        if "max_bytes" in kwargs:
+            validated["max_bytes"] = _require_int_in_range(kwargs["max_bytes"], "max_bytes", 1, 65_536)
+    elif name == "run_command":
+        if "args" not in kwargs:
+            raise ValueError("Missing required argument 'args' for tool 'run_command'.")
+        raw_args = kwargs["args"]
+        if not isinstance(raw_args, list) or not raw_args or any(not isinstance(a, str) or a == "" for a in raw_args):
+            raise ValueError("Argument 'args' must be a non-empty list of non-empty strings.")
+        validated["args"] = raw_args
+        if "timeout_seconds" in kwargs:
+            validated["timeout_seconds"] = _require_int_in_range(kwargs["timeout_seconds"], "timeout_seconds", 1, 30)
+    else:
+        validated = dict(kwargs)
+
+    return validated
+
+
 class ToolRegistry:
     """Registers and safely executes workspace-scoped Codex tools."""
 
@@ -113,4 +184,5 @@ class ToolRegistry:
             raise ToolApprovalRequiredError(
                 f"Tool '{name}' requires explicit user approval before execution."
             )
-        return spec.handler(workspace_root, **kwargs)
+        validated_kwargs = _validate_tool_args(name, kwargs)
+        return spec.handler(workspace_root, **validated_kwargs)

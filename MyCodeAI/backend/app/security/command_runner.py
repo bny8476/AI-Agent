@@ -8,6 +8,24 @@ from backend.app.security.path_validator import PathValidator
 
 ALLOWED_COMMANDS: Set[str] = {"pytest", "python", "git", "ls", "dir", "npm"}
 BLOCKED_COMMANDS: Set[str] = {"rm", "del", "rmdir", "format", "shutdown", "mkfs", "dd"}
+_DANGEROUS_ARG_TOKENS: tuple[str, ...] = (
+    "&&",
+    "||",
+    "&",
+    ";",
+    "|",
+    ">",
+    ">>",
+    "<",
+    "$(",
+    "`",
+    "%",
+    "^",
+    "\n",
+    "\r",
+)
+_MIN_TIMEOUT_SECONDS = 1
+_MAX_TIMEOUT_SECONDS = 30
 
 
 class CommandExecutionError(Exception):
@@ -29,11 +47,29 @@ def run_safe_command(
     timeout_seconds: int = 15,
 ) -> CommandResult:
     """Execute a command inside a validated workspace with allowlist and timeout."""
-    if not args:
-        raise CommandExecutionError("Empty command is not allowed.")
+    if not isinstance(args, list) or not args or any(not isinstance(a, str) or a == "" for a in args):
+        raise CommandExecutionError("Command arguments must be a non-empty list of non-empty strings.")
+
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or not (_MIN_TIMEOUT_SECONDS <= timeout_seconds <= _MAX_TIMEOUT_SECONDS)
+    ):
+        raise CommandExecutionError(
+            f"timeout_seconds must be an integer between {_MIN_TIMEOUT_SECONDS} and {_MAX_TIMEOUT_SECONDS}."
+        )
+
+    for arg in args:
+        for tok in _DANGEROUS_ARG_TOKENS:
+            if tok in arg:
+                raise CommandExecutionError(f"Disallowed shell operator '{tok}' in command argument.")
 
     validator = PathValidator(workspace_root)
-    executable = Path(args[0]).name.lower().removesuffix(".exe")
+    executable = Path(args[0]).name.lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        if executable.endswith(suffix):
+            executable = executable[: -len(suffix)]
+            break
 
     if executable in BLOCKED_COMMANDS:
         raise CommandExecutionError(f"Destructive command '{executable}' is blocked.")

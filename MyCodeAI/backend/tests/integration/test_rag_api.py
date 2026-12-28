@@ -151,6 +151,12 @@ def rag_test_env(tmp_path: Path):
         "session_factory": TestingSessionLocal,
     }
     app.dependency_overrides.clear()
+    try:
+        from chromadb.api.client import SharedSystemClient
+
+        SharedSystemClient.clear_system_cache()
+    except Exception:
+        pass
 
 
 def test_rag_endpoints_require_authentication(rag_test_env):

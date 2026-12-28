@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.app.rag import init_chroma, vector_store as vs
+from backend.app.rag import init_chroma
+from backend.app.rag import vector_store as vs
 
 
 def test_init_chroma_creates_both_collections_with_cosine_and_is_idempotent(monkeypatch) -> None:

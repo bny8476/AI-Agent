@@ -14,7 +14,7 @@ from backend.app.projects.manager import ProjectManager
 from backend.app.security.command_runner import ALLOWED_COMMANDS, BLOCKED_COMMANDS
 from backend.app.security.path_validator import PathValidator
 
-_DANGEROUS_ARG_TOKENS: Set[str] = {"&&", "||", ";", "|", ">", ">>", "<", "$(", "`", "\n", "\r"}
+_DANGEROUS_ARG_TOKENS: Set[str] = {"&&", "||", "&", ";", "|", ">", ">>", "<", "$(", "`", "%", "^", "\n", "\r"}
 _BLOCKED_INTERPRETERS: Set[str] = {"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "wscript", "cscript", "mshta"}
 _BLOCKED_GIT_SUBCOMMANDS: Set[str] = {"config", "credential", "remote", "push", "clone"}
 _BLOCKED_NPM_SUBCOMMANDS: Set[str] = {"exec", "publish", "login", "adduser", "config"}

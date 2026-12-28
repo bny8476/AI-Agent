@@ -1,4 +1,6 @@
+import logging
 import math
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +13,16 @@ from backend.app.config.settings import get_settings
 DOCUMENTS_COLLECTION = "rag_documents"
 CODE_COLLECTION = "rag_code"
 ALLOWED_COLLECTIONS = {DOCUMENTS_COLLECTION, CODE_COLLECTION}
+
+
+logger = logging.getLogger(__name__)
+
+_CHROMA_TRANSIENT_HNSW_ERRORS = ("nothing found on disk", "hnsw segment reader")
+
+
+def _is_transient_hnsw_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _CHROMA_TRANSIENT_HNSW_ERRORS)
 
 
 class VectorStoreError(Exception):
@@ -257,11 +269,26 @@ class ChromaVectorStore(VectorStore):
             user_count = self.count_records(collection_name, user_id=uid)
             if user_count == 0:
                 return []
-            res = col.query(
-                query_embeddings=[q_vec],
-                n_results=min(top_k, user_count),
-                where=where,
-            )
+            res = None
+            for attempt in range(3):
+                try:
+                    res = col.query(
+                        query_embeddings=[q_vec],
+                        n_results=min(top_k, user_count),
+                        where=where,
+                    )
+                    break
+                except Exception as exc:
+                    if attempt < 2 and _is_transient_hnsw_error(exc):
+                        logger.warning(
+                            "Transient ChromaDB HNSW query error on '%s' (attempt %d/3): %s",
+                            collection_name,
+                            attempt + 1,
+                            exc,
+                        )
+                        time.sleep(0.15)
+                        continue
+                    raise
         except VectorStoreError:
             raise
         except Exception as exc:

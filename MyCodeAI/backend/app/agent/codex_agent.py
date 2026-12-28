@@ -1,5 +1,5 @@
 import json
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.agent.context_builder import ContextBuilder
 from backend.app.agent.tool_registry import ToolRegistry
@@ -7,6 +7,31 @@ from backend.app.config.settings import Settings
 from backend.app.llm.base import ChatMessage, LLMProvider, LLMResponse
 from backend.app.models.chat import ChatMessageSchema
 from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
+
+
+def _parse_tool_call(raw_json: str) -> Tuple[str, Dict[str, Any]]:
+    """Parse and validate a TOOL_CALL JSON payload into (tool_name, args_dict)."""
+    try:
+        call = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Invalid tool-call JSON.") from exc
+
+    if not isinstance(call, dict):
+        raise ValueError("Tool call payload must be a JSON object.")
+
+    name = call.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Tool call name must be a non-empty string.")
+
+    if "args" not in call:
+        args: Dict[str, Any] = {}
+    else:
+        raw_args = call["args"]
+        if not isinstance(raw_args, dict):
+            raise ValueError("Tool call arguments must be a JSON object.")
+        args = raw_args
+
+    return name.strip(), args
 
 
 class CodexAgent:
@@ -74,9 +99,7 @@ class CodexAgent:
 
             raw_json = text[len("TOOL_CALL:") :].strip()
             try:
-                call = json.loads(raw_json)
-                tool_name = str(call["name"])
-                tool_args = dict(call.get("args", {}))
+                tool_name, tool_args = _parse_tool_call(raw_json)
                 result = self._tools.execute(tool_name, workspace_path, **tool_args)
                 result_str = str(result)[:max_out]
             except Exception as exc:

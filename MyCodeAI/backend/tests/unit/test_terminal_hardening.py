@@ -151,3 +151,14 @@ def test_cross_user_stop_and_output_denied(tmp_path) -> None:
         mgr.get_output(sess.session_id, "other_user")
     with pytest.raises(TerminalNotFoundError):
         mgr.stop_session(sess.session_id, "other_user")
+
+
+
+@pytest.mark.parametrize("bad_token", ["&", "%", "^"])
+def test_dangerous_windows_tokens_rejected(tmp_path, bad_token: str) -> None:
+    from backend.app.terminal.session_manager import TerminalSecurityError
+
+    mgr = TerminalSessionManager(project_manager=_FakeProjectManager(str(tmp_path)))
+    sess = mgr.create_session("u1", "p1")
+    with pytest.raises(TerminalSecurityError, match="Disallowed shell operator"):
+        mgr.run_command(sess.session_id, "u1", f"python --version {bad_token} echo hi")

@@ -223,3 +223,69 @@ def test_server_mode_missing_collection_raises_without_creating(monkeypatch, mis
 
     with pytest.raises(vs.VectorStoreError, match="Failed to initialize vector store"):
         vs.ChromaVectorStore()
+
+
+
+def test_query_similar_retries_transient_hnsw_error_and_succeeds(monkeypatch, caplog) -> None:
+    import logging
+
+    from backend.app.rag import vector_store as vs
+
+    caplog.set_level(logging.WARNING)
+    attempts = {"count": 0}
+
+    class FakeCol:
+        def count(self):
+            return 1
+
+        def get(self, **kwargs):
+            return {"ids": ["id1"]}
+
+        def query(self, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("Error creating hnsw segment reader: Nothing found on disk")
+            return {
+                "ids": [["id1"]],
+                "documents": [["hello"]],
+                "metadatas": [[{"user_id": "u1"}]],
+                "distances": [[0.1]],
+            }
+
+    store = vs.ChromaVectorStore.__new__(vs.ChromaVectorStore)
+    store._collections = {DOCUMENTS_COLLECTION: FakeCol()}
+    monkeypatch.setattr(vs.time, "sleep", lambda _: None)
+
+    hits = store.query_similar(DOCUMENTS_COLLECTION, [1.0, 0.0], user_id="u1")
+    assert len(hits) == 1
+    assert attempts["count"] == 2
+    assert any("Transient ChromaDB HNSW query error" in r.message for r in caplog.records)
+
+
+def test_query_similar_raises_vector_store_error_after_max_retries(monkeypatch, caplog) -> None:
+    import logging
+
+    from backend.app.rag import vector_store as vs
+
+    caplog.set_level(logging.WARNING)
+    attempts = {"count": 0}
+
+    class FakeCol:
+        def count(self):
+            return 1
+
+        def get(self, **kwargs):
+            return {"ids": ["id1"]}
+
+        def query(self, **kwargs):
+            attempts["count"] += 1
+            raise RuntimeError("Error creating hnsw segment reader: Nothing found on disk")
+
+    store = vs.ChromaVectorStore.__new__(vs.ChromaVectorStore)
+    store._collections = {DOCUMENTS_COLLECTION: FakeCol()}
+    monkeypatch.setattr(vs.time, "sleep", lambda _: None)
+
+    with pytest.raises(vs.VectorStoreError, match="Failed to query vector store"):
+        store.query_similar(DOCUMENTS_COLLECTION, [1.0, 0.0], user_id="u1")
+    assert attempts["count"] == 3
+    assert sum("Transient ChromaDB HNSW query error" in r.message for r in caplog.records) == 2

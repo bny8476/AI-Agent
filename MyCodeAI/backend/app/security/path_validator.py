@@ -23,12 +23,14 @@ SENSITIVE_FILENAMES: Set[str] = {
     "id_ecdsa",
     "id_dsa",
     ".git-credentials",
+    ".npmrc",
+    ".pypirc",
     ".netrc",
     "credentials.json",
     "secrets.json",
 }
 
-SENSITIVE_EXTENSIONS: Set[str] = {".pem", ".key", ".p12", ".pfx", ".dump"}
+SENSITIVE_EXTENSIONS: Set[str] = {".pem", ".key", ".p12", ".pfx", ".dump", ".db", ".sqlite", ".sqlite3"}
 
 BINARY_EXTENSIONS: Set[str] = {
     ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".svg",
@@ -49,6 +51,16 @@ RESTRICTED_SYSTEM_PREFIXES = (
 )
 
 
+_WINDOWS_RESERVED_NAMES: Set[str] = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 class PathValidationError(Exception):
     """Raised when a path escapes the workspace or targets a blocked resource."""
 
@@ -66,7 +78,24 @@ class PathValidator:
 
     def resolve_safe_path(self, relative_path: str = "") -> Path:
         """Resolve a relative path inside the workspace and reject escapes or secrets."""
+        raw_str = str(relative_path)
+        # Reject NTFS Alternate Data Streams (allow only a Windows drive prefix like C:\...)
+        check_ads = raw_str[2:] if len(raw_str) >= 2 and raw_str[0].isalpha() and raw_str[1] == ":" else raw_str
+        if ":" in check_ads:
+            raise PathValidationError(
+                f"Access denied: NTFS alternate data stream syntax is not allowed in '{relative_path}'."
+            )
+
         raw = Path(relative_path)
+        for part in raw.parts:
+            if part == raw.drive or part in ("", ".", "..", "\\", "/"):
+                continue
+            stem = part.rstrip(" .").split(".", 1)[0].upper()
+            if stem in _WINDOWS_RESERVED_NAMES:
+                raise PathValidationError(
+                    f"Access denied: '{part}' is a reserved Windows device name."
+                )
+
         if raw.is_absolute():
             candidate = raw.resolve()
         else:
@@ -79,10 +108,12 @@ class PathValidator:
                 f"Access denied: path '{relative_path}' is outside the workspace."
             ) from exc
 
+        name_lower = candidate.name.lower()
         if (
-            candidate.name in SENSITIVE_FILENAMES
-            or (candidate.name.startswith(".env.") and candidate.name != ".env.example")
+            name_lower in SENSITIVE_FILENAMES
+            or (name_lower.startswith(".env.") and name_lower != ".env.example")
             or candidate.suffix.lower() in SENSITIVE_EXTENSIONS
+            or name_lower.endswith((".db-wal", ".db-shm", ".sqlite-wal", ".sqlite-shm", ".sqlite3-wal", ".sqlite3-shm"))
         ):
             raise PathValidationError(
                 f"Access denied: '{candidate.name}' is a protected secret file."
