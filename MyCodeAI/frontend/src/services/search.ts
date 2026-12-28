@@ -1,7 +1,12 @@
 import { SearchMode, SearchResponse } from "../types/search";
 import { getAuthHeaders } from "./auth";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "/api";
+const RAW_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
+const API_BASE = RAW_BASE
+  ? RAW_BASE.endsWith("/api")
+    ? RAW_BASE
+    : `${RAW_BASE}/api`
+  : "/api";
 
 export async function searchWorkspace(
   projectId: string,

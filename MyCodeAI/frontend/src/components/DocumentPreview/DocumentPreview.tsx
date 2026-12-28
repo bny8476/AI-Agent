@@ -82,13 +82,17 @@ export function DocumentPreview({
   const handleOpenNewTab = () => {
     const win = window.open("", "_blank");
     if (!win) return;
-    const escaped = doc.rawContent
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-    win.document.write(
-      `<!doctype html><html><head><title>${doc.filename}</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#111}pre{white-space:pre-wrap;font-family:inherit}</style></head><body><h1>${doc.title}</h1><pre>${escaped}</pre></body></html>`
-    );
+    win.document.title = doc.filename || "Document";
+    const style = win.document.createElement("style");
+    style.textContent =
+      "body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#111}pre{white-space:pre-wrap;font-family:inherit}";
+    win.document.head.appendChild(style);
+    win.document.title = doc.filename || "Document";
+    const h1 = win.document.createElement("h1");
+    h1.textContent = doc.title || "";
+    const pre = win.document.createElement("pre");
+    pre.textContent = doc.rawContent || "";
+    win.document.body.replaceChildren(h1, pre);
     win.document.close();
   };
 
