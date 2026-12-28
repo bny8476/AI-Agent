@@ -6,6 +6,7 @@ import { ThemeSelector } from "./ThemeSelector";
 import { SUPPORTED_LANGUAGES, SupportedLanguage } from "../../i18n/languages";
 import { useTranslation } from "../../i18n/useTranslation";
 import { changePassword, deleteAccount } from "../../services/auth";
+import { safeGetItem, safeSetItem } from "../../utils/safeStorage";
 
 interface SettingsPageProps {
   userName: string;
@@ -31,8 +32,7 @@ const DEFAULT_MODEL_KEY = "myai-default-model";
 
 function readDefaultModelPref(): string {
   try {
-    if (typeof localStorage === "undefined") return "Qwen3-0.6B";
-    const raw = localStorage.getItem(DEFAULT_MODEL_KEY);
+    const raw = safeGetItem(DEFAULT_MODEL_KEY);
     if (raw && (ALLOWED_DEFAULT_MODELS as readonly string[]).includes(raw)) {
       return raw;
     }
@@ -44,8 +44,7 @@ function readDefaultModelPref(): string {
 
 function readBoolPref(key: string, defaultValue: boolean): boolean {
   try {
-    if (typeof localStorage === "undefined") return defaultValue;
-    const raw = localStorage.getItem(key);
+    const raw = safeGetItem(key);
     if (raw === "true") return true;
     if (raw === "false") return false;
     return defaultValue;
@@ -56,9 +55,7 @@ function readBoolPref(key: string, defaultValue: boolean): boolean {
 
 function writeBoolPref(key: string, value: boolean): void {
   try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(key, String(value));
-    }
+    safeSetItem(key, String(value));
   } catch {
     // Ignore storage errors so in-memory UI state remains responsive
   }
@@ -210,7 +207,7 @@ export function SettingsPage({
   };
   const [fontSize, setFontSize] = useState<"Small" | "Default" | "Large" | "Extra Large">("Default");
   const [compactSidebarState, setCompactSidebarState] = useState(() => {
-    const raw = localStorage.getItem("myai-compact-sidebar");
+    const raw = safeGetItem("myai-compact-sidebar");
     return raw === "true";
   });
   const compactSidebar = compactSidebarProp ?? compactSidebarState;
@@ -221,7 +218,7 @@ export function SettingsPage({
     onCompactSidebarChange?.(next);
   };
   const [showSidebarLabelsState, setShowSidebarLabelsState] = useState(() => {
-    const raw = localStorage.getItem("myai-show-sidebar-labels");
+    const raw = safeGetItem("myai-show-sidebar-labels");
     return raw === "false" ? false : true;
   });
   const showSidebarLabels = showSidebarLabelsProp ?? showSidebarLabelsState;
@@ -232,11 +229,11 @@ export function SettingsPage({
     onShowSidebarLabelsChange?.(next);
   };
   const [showTimestampsState, setShowTimestampsState] = useState(() => {
-    const raw = localStorage.getItem("myai-show-timestamps");
+    const raw = safeGetItem("myai-show-timestamps");
     return raw === "false" ? false : true;
   });
   const [reduceMotionState, setReduceMotionState] = useState(() => {
-    const raw = localStorage.getItem("myai-reduce-motion");
+    const raw = safeGetItem("myai-reduce-motion");
     return raw === "true";
   });
 
@@ -281,14 +278,14 @@ export function SettingsPage({
     readBoolPref("myai-privacy-share-analytics", false)
   );
   const [themeValue, setThemeValue] = useState<string>(() => {
-    const saved = localStorage.getItem("myai-theme");
+    const saved = safeGetItem("myai-theme");
     return saved === "light" ? "light" : "dark";
   });
 
   function handleThemeChange(next: string) {
     setThemeValue(next);
     document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem("myai-theme", next);
+    safeSetItem("myai-theme", next);
 
     const doc = document as Document & {
       startViewTransition?: (cb: () => void) => { ready: Promise<void> };
@@ -964,9 +961,7 @@ export function SettingsPage({
                 setProfileError(null);
                 try {
                   const token =
-                    typeof localStorage !== "undefined"
-                      ? localStorage.getItem("mycodeai_token")
-                      : null;
+                    safeGetItem("mycodeai_token");
                   const res = await fetch("/api/auth/me", {
                     method: "PATCH",
                     credentials: "include",
@@ -1063,9 +1058,7 @@ export function SettingsPage({
                     : "Qwen3-0.6B";
                   setDefaultModel(next);
                   try {
-                    if (typeof localStorage !== "undefined") {
-                      localStorage.setItem(DEFAULT_MODEL_KEY, next);
-                    }
+                    safeSetItem(DEFAULT_MODEL_KEY, next);
                   } catch {
                     // Ignore storage errors so in-memory state remains responsive
                   }
