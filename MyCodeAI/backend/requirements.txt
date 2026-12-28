@@ -9,9 +9,9 @@ PyJWT>=2.9.0,<3.0.0
 ddgs==9.16.1
 chromadb==1.5.9
 langchain-text-splitters==1.2.0
-pypdf==7.3.0
+pypdf==7.4.2
 python-docx==1.2.0
 redis>=5.0.0,<6.0.0
-psycopg[binary]>=3.2.0,<4.0.0
+psycopg[binary]>=3.3.11,<4.0.0
 python-multipart>=0.0.9,<1.0.0
 alembic>=1.14.0,<2.0.0
