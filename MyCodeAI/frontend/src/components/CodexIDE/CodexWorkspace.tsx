@@ -9,6 +9,13 @@ import {
 import { CodexDiffReview } from "./CodexDiffReview";
 import { CodexCommandApproval } from "./CodexCommandApproval";
 import {
+  safeGetItem,
+  safeRemoveItem,
+  safeSessionRemoveItem,
+  safeSessionSetItem,
+  safeSetItem,
+} from "../../utils/safeStorage";
+import {
   CommandApprovalRecord,
   closeTerminalSession,
   createTerminalSession,
@@ -225,7 +232,7 @@ export function CodexWorkspace({
   const [termBusy, setTermBusy] = useState(false);
   const [notesText, setNotesText] = useState(() => {
     try {
-      return localStorage.getItem("mycodeai_codex_notes") ?? "";
+      return safeGetItem("mycodeai_codex_notes", "") ?? "";
     } catch {
       return "";
     }
@@ -268,7 +275,7 @@ export function CodexWorkspace({
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [pinnedWorkspaceName, setPinnedWorkspaceName] = useState<string | null>(() => {
     try {
-      return localStorage.getItem("mycodeai_codex_pinned_ws");
+      return safeGetItem("mycodeai_codex_pinned_ws");
     } catch {
       return null;
     }
@@ -295,7 +302,7 @@ export function CodexWorkspace({
 
   useEffect(() => {
     try {
-      localStorage.setItem("mycodeai_codex_notes", notesText);
+      safeSetItem("mycodeai_codex_notes", notesText);
     } catch {
       // ignore storage errors
     }
@@ -595,8 +602,8 @@ export function CodexWorkspace({
       setActiveWorkspaceName(res.name ?? "Workspace");
       setTermOutput(null);
       try {
-        sessionStorage.setItem("mycodeai_codex_ws_token", res.workspace_token);
-        sessionStorage.setItem("mycodeai_codex_ws_name", res.name ?? "Workspace");
+        safeSessionSetItem("mycodeai_codex_ws_token", res.workspace_token);
+        safeSessionSetItem("mycodeai_codex_ws_name", res.name ?? "Workspace");
       } catch {
         // ignore storage errors
       }
@@ -615,8 +622,8 @@ export function CodexWorkspace({
     setTermOutput(null);
     setWsError(null);
     try {
-      sessionStorage.removeItem("mycodeai_codex_ws_token");
-      sessionStorage.removeItem("mycodeai_codex_ws_name");
+      safeSessionRemoveItem("mycodeai_codex_ws_token");
+      safeSessionRemoveItem("mycodeai_codex_ws_name");
     } catch {
       // ignore storage errors
     }
@@ -795,9 +802,9 @@ export function CodexWorkspace({
                           setPinnedWorkspaceName(next);
                           try {
                             if (next) {
-                              localStorage.setItem("mycodeai_codex_pinned_ws", next);
+                              safeSetItem("mycodeai_codex_pinned_ws", next);
                             } else {
-                              localStorage.removeItem("mycodeai_codex_pinned_ws");
+                              safeRemoveItem("mycodeai_codex_pinned_ws");
                             }
                           } catch {
                             // ignore storage errors

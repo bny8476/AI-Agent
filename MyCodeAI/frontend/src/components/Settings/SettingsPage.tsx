@@ -7,6 +7,7 @@ import { SUPPORTED_LANGUAGES, SupportedLanguage } from "../../i18n/languages";
 import { useTranslation } from "../../i18n/useTranslation";
 import { changePassword, deleteAccount } from "../../services/auth";
 import { safeGetItem, safeSetItem } from "../../utils/safeStorage";
+import { fetchSystemStatus, SystemStatusResult } from "../../services/systemStatus";
 
 interface SettingsPageProps {
   userName: string;
@@ -161,6 +162,20 @@ export function SettingsPage({
       );
     } finally {
       setIsSavingPassword(false);
+    }
+  };
+
+  const [systemStatus, setSystemStatus] = useState<SystemStatusResult | null>(null);
+  const [systemStatusLoading, setSystemStatusLoading] = useState(false);
+
+  const handleRefreshSystemStatus = async () => {
+    if (systemStatusLoading) return;
+    setSystemStatusLoading(true);
+    try {
+      const next = await fetchSystemStatus();
+      setSystemStatus(next);
+    } finally {
+      setSystemStatusLoading(false);
     }
   };
 
@@ -361,6 +376,29 @@ export function SettingsPage({
       <div className="settings-content">
         {activeTab === "appearance" ? (
           <div className="appearance-wrap">
+            <section className="settings-section" aria-label="System Status">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <h2>System Status</h2>
+                <button
+                  type="button"
+                  aria-label="Refresh system status"
+                  disabled={systemStatusLoading}
+                  onClick={() => void handleRefreshSystemStatus()}
+                  className="settings-secondary-btn"
+                >
+                  {systemStatusLoading ? "Checking..." : "Refresh"}
+                </button>
+              </div>
+              {systemStatus === null ? (
+                <p className="settings-desc">Not checked yet.</p>
+              ) : (
+                <div className="settings-desc" style={{ display: "flex", gap: "1.25rem", flexWrap: "wrap" }}>
+                  <span>Liveness: <strong>{systemStatus.liveness}</strong></span>
+                  <span>Readiness: <strong>{systemStatus.readiness}</strong></span>
+                  <span>Last checked: <span>{systemStatus.checkedAt}</span></span>
+                </div>
+              )}
+            </section>
             <section className="settings-section">
               <h2>{t("settings.appearance.title")}</h2>
               <p className="settings-desc">{t("settings.appearance.desc")}</p>

@@ -76,6 +76,12 @@ import {
   selectMessageBranch,
 } from "./services/conversations";
 import {
+  downloadConversation,
+  sanitizeConversationFilename,
+  serializeConversationToJson,
+  serializeConversationToMarkdown,
+} from "./utils/conversationExport";
+import {
   applyCodexEdit,
   discoverCodexTests,
   FileChangeProposal,
@@ -507,12 +513,14 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        Boolean(target?.isContentEditable);
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable || target?.closest?.("[contenteditable='true']")) ||
+        Boolean(target?.closest?.(".monaco-editor, .xterm"));
       const mod = e.ctrlKey || e.metaKey;
 
       if (e.key === "Escape") {
@@ -540,6 +548,12 @@ export default function App() {
       }
 
       if (isTyping) return;
+
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
 
       if (mod && e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -1615,6 +1629,10 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Shift+Enter</kbd>
           </div>
           <div className="flex justify-between py-1 border-b border-[#1f242d]">
+            <span className="text-[#9ca3af]">Open search</span>
+            <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Ctrl/Cmd+K</kbd>
+          </div>
+          <div className="flex justify-between py-1 border-b border-[#1f242d]">
             <span className="text-[#9ca3af]">Focus search</span>
             <kbd className="rounded border border-[#262b36] bg-[#111317] px-1.5 py-0.5 text-[11px] text-white">Ctrl+Alt+K</kbd>
           </div>
@@ -2121,6 +2139,68 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             </div>
 
             <div className="flex gap-[14px] items-center relative shrink-0">
+              {activeChatId && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const conv = chatConversations.find((c) => c.conversation_id === activeChatId);
+                      if (!conv) return;
+                      const persisted = messages.map((m) => ({
+                        message_id: m.id,
+                        conversation_id: activeChatId,
+                        role: m.role,
+                        content: m.content,
+                        model: m.model ?? null,
+                        sources: m.sources ?? null,
+                        rag_used: m.ragUsed ?? null,
+                        web_search_used: m.webSearch ?? null,
+                        rating: m.rating ?? null,
+                        created_at: conv.updated_at,
+                      }));
+                      const json = serializeConversationToJson(conv, persisted);
+                      downloadConversation(
+                        json,
+                        sanitizeConversationFilename(conv.title, "json"),
+                        "application/json;charset=utf-8",
+                      );
+                    }}
+                    title="Export conversation as JSON"
+                    className="hidden sm:inline-flex h-7 items-center px-2.5 rounded-full border border-[#e5e7eb] dark:border-[#2a2d36] text-[12px] font-medium text-[#6b7280] dark:text-[#9ca3af] hover:bg-[#f5f5f5] dark:hover:bg-[#1f242d] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer"
+                  >
+                    Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const conv = chatConversations.find((c) => c.conversation_id === activeChatId);
+                      if (!conv) return;
+                      const persisted = messages.map((m) => ({
+                        message_id: m.id,
+                        conversation_id: activeChatId,
+                        role: m.role,
+                        content: m.content,
+                        model: m.model ?? null,
+                        sources: m.sources ?? null,
+                        rag_used: m.ragUsed ?? null,
+                        web_search_used: m.webSearch ?? null,
+                        rating: m.rating ?? null,
+                        created_at: conv.updated_at,
+                      }));
+                      const md = serializeConversationToMarkdown(conv, persisted);
+                      downloadConversation(
+                        md,
+                        sanitizeConversationFilename(conv.title, "md"),
+                        "text/markdown;charset=utf-8",
+                      );
+                    }}
+                    title="Export conversation as Markdown"
+                    className="hidden sm:inline-flex h-7 items-center px-2.5 rounded-full border border-[#e5e7eb] dark:border-[#2a2d36] text-[12px] font-medium text-[#6b7280] dark:text-[#9ca3af] hover:bg-[#f5f5f5] dark:hover:bg-[#1f242d] hover:text-[#0d0d0d] dark:hover:text-white cursor-pointer"
+                  >
+                    Export MD
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setShortcutsHelpOpen(true)}
@@ -3252,6 +3332,33 @@ setSelectedProjectId(projectIdByName[project] ?? null);
             onSelect={handleSelectRecent}
             recentItems={recentItems}
             projects={projects}
+            conversationItems={chatConversations.map((c) => {
+              const isCodex = c.mode === "codex";
+              const activeMatch = isCodex
+                ? c.conversation_id === activeCodexId
+                  ? codexMessages.find((m) => m.content.trim().length > 0)
+                  : undefined
+                : c.conversation_id === activeChatId
+                ? messages.find((m) => m.content.trim().length > 0)
+                : undefined;
+              return {
+                conversationId: c.conversation_id,
+                title: c.title,
+                mode: c.mode,
+                matchType: (activeMatch ? "message" : "title") as "title" | "message",
+                messageRole: activeMatch?.role,
+                preview: activeMatch ? activeMatch.content.slice(0, 120) : undefined,
+              };
+            })}
+            onSelectConversation={(item) => {
+              if (item.mode === "codex") {
+                setAppMode("codex");
+                setActiveCodexId(item.conversationId);
+              } else {
+                setAppMode("chat");
+                setActiveChatId(item.conversationId);
+              }
+            }}
           />
         </Suspense>
       )}

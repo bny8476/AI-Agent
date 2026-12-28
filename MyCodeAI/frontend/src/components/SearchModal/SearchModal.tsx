@@ -1,5 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./SearchModal.css";
+
+export interface ConversationSearchItem {
+  conversationId: string;
+  title: string;
+  mode: "chat" | "codex";
+  matchType: "title" | "message";
+  messageRole?: "user" | "assistant";
+  preview?: string;
+}
 
 interface SearchModalProps {
   isOpen: boolean;
@@ -7,7 +16,11 @@ interface SearchModalProps {
   onSelect: (title: string) => void;
   recentItems: string[];
   projects: string[];
+  conversationItems?: ConversationSearchItem[];
+  onSelectConversation?: (item: ConversationSearchItem) => void;
 }
+
+const MAX_RESULTS = 20;
 
 export function SearchModal({
   isOpen,
@@ -15,6 +28,8 @@ export function SearchModal({
   onSelect,
   recentItems,
   projects,
+  conversationItems = [],
+  onSelectConversation,
 }: SearchModalProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"All" | "Chats" | "Files" | "Projects">("All");
@@ -28,20 +43,49 @@ export function SearchModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
+  const trimmed = query.trim().toLowerCase();
+
+  const matchedConversations = useMemo(() => {
+    if (filter !== "All" && filter !== "Chats") return [];
+    const seen = new Set<string>();
+    const out: ConversationSearchItem[] = [];
+    for (const item of conversationItems) {
+      if (seen.has(item.conversationId)) continue;
+      const titleMatch = item.title.toLowerCase().includes(trimmed);
+      const previewMatch = Boolean(item.preview && item.preview.toLowerCase().includes(trimmed));
+      if (!trimmed || titleMatch || previewMatch) {
+        seen.add(item.conversationId);
+        out.push(item);
+        if (out.length >= MAX_RESULTS) break;
+      }
+    }
+    return out;
+  }, [conversationItems, filter, trimmed]);
+
+  const legacyResults = useMemo(() => {
+    if (conversationItems.length > 0 && (filter === "Chats" || filter === "All")) {
+      if (filter === "Chats") return [];
+      const extraPool = projects;
+      return extraPool
+        .filter((item) => item.toLowerCase().includes(trimmed))
+        .slice(0, Math.max(0, MAX_RESULTS - matchedConversations.length));
+    }
+    const pool =
+      filter === "Projects"
+        ? projects
+        : filter === "Chats"
+        ? recentItems
+        : filter === "Files"
+        ? ["README.md", "backend/app/main.py", "frontend/src/App.tsx"]
+        : [...recentItems.slice(0, 4), ...projects];
+    return pool
+      .filter((item) => item.toLowerCase().includes(trimmed))
+      .slice(0, MAX_RESULTS);
+  }, [conversationItems.length, filter, matchedConversations.length, projects, recentItems, trimmed]);
+
   if (!isOpen) return null;
 
-  const pool =
-    filter === "Projects"
-      ? projects
-      : filter === "Chats"
-      ? recentItems
-      : filter === "Files"
-      ? ["README.md", "backend/app/main.py", "frontend/src/App.tsx"]
-      : [...recentItems.slice(0, 4), ...projects];
-
-  const results = pool.filter((item) =>
-    item.toLowerCase().includes(query.trim().toLowerCase())
-  );
+  const hasAny = matchedConversations.length > 0 || legacyResults.length > 0;
 
   return (
     <div className="search-modal-backdrop" onClick={onClose}>
@@ -77,32 +121,63 @@ export function SearchModal({
             ))}
           </div>
 
-          <div className="search-modal-section-label">RECENT SEARCHES</div>
+          <div className="search-modal-section-label">
+            {conversationItems.length > 0 ? "CONVERSATIONS & RESULTS" : "RECENT SEARCHES"}
+          </div>
 
           <div className="search-modal-list">
-            {results.length === 0 ? (
+            {!hasAny ? (
               <div className="search-modal-empty">No matching results.</div>
             ) : (
-              results.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  className="search-modal-item"
-                  onClick={() => {
-                    onSelect(item);
-                    onClose();
-                  }}
-                >
-                  <div className="search-modal-item-left">
-                    <span className="search-modal-item-icon">◯</span>
-                    <div>
-                      <div className="search-modal-item-title">{item}</div>
-                      <div className="search-modal-item-sub">Yesterday · 12 messages</div>
+              <>
+                {matchedConversations.map((item) => (
+                  <button
+                    key={`${item.mode}-${item.conversationId}`}
+                    type="button"
+                    className="search-modal-item"
+                    onClick={() => {
+                      if (onSelectConversation) {
+                        onSelectConversation(item);
+                      } else {
+                        onSelect(item.title);
+                      }
+                      onClose();
+                    }}
+                  >
+                    <div className="search-modal-item-left">
+                      <span className="search-modal-item-icon">◯</span>
+                      <div>
+                        <div className="search-modal-item-title">{item.title || "Untitled"}</div>
+                        <div className="search-modal-item-sub">
+                          {item.mode === "codex" ? "Codex" : "Chat"}
+                          {item.preview ? ` · ${item.preview}` : ""}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <span className="search-modal-arrow">↗</span>
-                </button>
-              ))
+                    <span className="search-modal-arrow">↗</span>
+                  </button>
+                ))}
+                {legacyResults.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="search-modal-item"
+                    onClick={() => {
+                      onSelect(item);
+                      onClose();
+                    }}
+                  >
+                    <div className="search-modal-item-left">
+                      <span className="search-modal-item-icon">◯</span>
+                      <div>
+                        <div className="search-modal-item-title">{item}</div>
+                        <div className="search-modal-item-sub">Project / File</div>
+                      </div>
+                    </div>
+                    <span className="search-modal-arrow">↗</span>
+                  </button>
+                ))}
+              </>
             )}
           </div>
         </div>
