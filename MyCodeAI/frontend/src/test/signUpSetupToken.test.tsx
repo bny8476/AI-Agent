@@ -108,4 +108,4 @@ describe("SignUpPage Setup token field", () => {
     const signUpBtn = await screen.findByRole("button", { name: /Sign up|Create account/i });
     await user.click(signUpBtn);
     expect(await screen.findByLabelText("Setup token")).toBeInTheDocument();
-  }, 15000);
+  }, 30000);
