@@ -106,7 +106,7 @@ python-docx==1.2.0
 python-dotenv==1.2.4
 python-multipart==0.0.37
 PyYAML==6.0.5
-redis==5.3.1
+redis==8.2.1
 referencing==0.37.0
 requests==2.34.2
 requests-oauthlib==2.0.0
