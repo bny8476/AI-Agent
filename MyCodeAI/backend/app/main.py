@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
+from backend.app.api.routes.admin import router as admin_router
 from backend.app.api.routes.chat import router as chat_router
 from backend.app.api.routes.codex import router as codex_router
 from backend.app.api.routes.conversations import router as conversations_router
@@ -17,7 +18,6 @@ from backend.app.api.routes.projects import router as projects_router
 from backend.app.api.routes.rag import router as rag_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.api.routes.terminal import router as terminal_router
-from backend.app.api.routes.admin import router as admin_router
 from backend.app.auth.routes import router as auth_router
 from backend.app.auth.routes import verify_csrf_token
 from backend.app.config.settings import get_settings
