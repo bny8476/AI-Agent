@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts import service_lifecycle
 from scripts.service_lifecycle import ManagedService, coordinated_backup, graceful_stop_service
 
 
@@ -214,8 +213,10 @@ def test_restart_failure_preserves_completed_snapshot(tmp_path: Path) -> None:
 
 def test_fastapi_quiescence_rejects_writes_drains_and_resumes() -> None:
     import asyncio
+
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from backend.app.core.quiescence import (
         WriteQuiescenceController,
         create_maintenance_router,
@@ -256,7 +257,9 @@ def test_fastapi_quiescence_rejects_writes_drains_and_resumes() -> None:
 
 def test_gateway_drain_rejects_new_and_waiting_requests() -> None:
     import asyncio
+
     from fastapi import HTTPException
+
     from scripts.chroma_gateway import _BoundedAdmissionGate
 
     gate = _BoundedAdmissionGate(max_active=1, max_waiting=2)
@@ -328,8 +331,8 @@ def test_health_failure_and_snapshot_failure_recovery(tmp_path: Path) -> None:
 
 
 def test_actual_app_quiescence_and_maintenance_auth(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
     from fastapi.testclient import TestClient
+
     from backend.app.main import create_app
 
     monkeypatch.setenv("MAINTENANCE_AUTH_TOKEN", "test-maint-token-123")
@@ -369,8 +372,10 @@ def test_actual_app_quiescence_and_maintenance_auth(monkeypatch: pytest.MonkeyPa
 
 def test_storage_accounting_cancellation_exception_and_storage_get() -> None:
     import asyncio
+
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from backend.app.core.quiescence import (
         WriteQuiescenceController,
         install_quiescence_middleware,
