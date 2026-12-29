@@ -21,6 +21,11 @@ from backend.app.api.routes.terminal import router as terminal_router
 from backend.app.auth.routes import router as auth_router
 from backend.app.auth.routes import verify_csrf_token
 from backend.app.config.settings import get_settings
+from backend.app.core.quiescence import (
+    WriteQuiescenceController,
+    create_maintenance_router,
+    install_quiescence_middleware,
+)
 from backend.app.database.connection import SessionLocal, init_db
 from backend.app.database.repositories.project_repository import ProjectRepository
 
@@ -129,6 +134,9 @@ def create_app() -> FastAPI:
                         response.headers["X-Content-Type-Options"] = "nosniff"
                         response.headers["X-Frame-Options"] = "DENY"
                         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                        response.headers["Permissions-Policy"] = (
+                            "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()"
+                        )
                         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
                         if request.url.scheme == "https":
                             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
@@ -138,6 +146,9 @@ def create_app() -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()"
+        )
         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
         if request.url.scheme == "https":
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
@@ -153,6 +164,11 @@ def create_app() -> FastAPI:
     app.include_router(rag_router)
     app.include_router(search_router)
     app.include_router(terminal_router)
+
+    quiescence_controller = WriteQuiescenceController()
+    app.state.quiescence_controller = quiescence_controller
+    install_quiescence_middleware(app, quiescence_controller)
+    app.include_router(create_maintenance_router(quiescence_controller))
     return app
 
 

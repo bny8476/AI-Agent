@@ -56,21 +56,28 @@ _ENCODED_SEP_RE = re.compile(r"%2[fF]|%5[cC]")
 
 
 class _BoundedAdmissionGate:
-    """Bounded concurrency gate with active + waiting limits."""
+    """Bounded concurrency gate with active + waiting limits and drain support."""
 
     def __init__(self, max_active: int = MAX_ACTIVE_REQUESTS, max_waiting: int = MAX_WAITING_REQUESTS) -> None:
         self._max_active = max_active
         self._max_waiting = max_waiting
         self._active = 0
         self._waiting = 0
+        self._draining = False
         self._cond = asyncio.Condition()
 
     @property
     def active(self) -> int:
         return self._active
 
+    @property
+    def is_draining(self) -> bool:
+        return self._draining
+
     async def acquire(self, timeout: float = QUEUE_TIMEOUT_SECONDS) -> None:
         async with self._cond:
+            if self._draining:
+                raise HTTPException(status_code=503, detail="Gateway is draining.")
             if self._active < self._max_active:
                 self._active += 1
                 return
@@ -79,9 +86,11 @@ class _BoundedAdmissionGate:
             self._waiting += 1
             try:
                 await asyncio.wait_for(
-                    self._cond.wait_for(lambda: self._active < self._max_active),
+                    self._cond.wait_for(lambda: self._draining or self._active < self._max_active),
                     timeout=timeout,
                 )
+                if self._draining:
+                    raise HTTPException(status_code=503, detail="Gateway is draining.")
                 self._active += 1
             except asyncio.TimeoutError as exc:
                 raise HTTPException(status_code=503, detail="Gateway queue timeout.") from exc
@@ -92,7 +101,23 @@ class _BoundedAdmissionGate:
         async with self._cond:
             if self._active > 0:
                 self._active -= 1
-            self._cond.notify(1)
+            self._cond.notify_all()
+
+    async def drain(self, timeout: float = 10.0) -> bool:
+        """Enter permanent draining state and wait for active requests to finish."""
+        async with self._cond:
+            self._draining = True
+            self._cond.notify_all()
+            if self._active == 0:
+                return True
+            try:
+                await asyncio.wait_for(
+                    self._cond.wait_for(lambda: self._active == 0),
+                    timeout=timeout,
+                )
+                return True
+            except asyncio.TimeoutError:
+                return False
 
 
 def _get_required_token() -> str:

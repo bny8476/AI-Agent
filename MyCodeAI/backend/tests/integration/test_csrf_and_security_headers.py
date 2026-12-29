@@ -174,6 +174,10 @@ def test_security_headers_http_and_https(tmp_path, monkeypatch):
     assert r_http.headers["X-Content-Type-Options"] == "nosniff"
     assert r_http.headers["X-Frame-Options"] == "DENY"
     assert r_http.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert (
+        r_http.headers["Permissions-Policy"]
+        == "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()"
+    )
     assert r_http.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'"
     assert "Strict-Transport-Security" not in r_http.headers
 
@@ -182,6 +186,10 @@ def test_security_headers_http_and_https(tmp_path, monkeypatch):
     assert r_err.status_code == 401
     assert r_err.headers["X-Content-Type-Options"] == "nosniff"
     assert r_err.headers["X-Frame-Options"] == "DENY"
+    assert (
+        r_err.headers["Permissions-Policy"]
+        == "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()"
+    )
 
     # HSTS appears only for verified HTTPS
     https_client = TestClient(app, base_url="https://localhost")
