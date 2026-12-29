@@ -184,7 +184,7 @@ def test_insufficient_disk_space_aborts_before_staging(tmp_path: Path, monkeypat
             backup_root=backup_root,
             quiescence_check=lambda: True,
         )
-    assert list(backup_root.iterdir()) == []
+    assert [p.name for p in backup_root.iterdir()] == [".backup_manager.lock"]
 
 
 def test_reparse_point_excluded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1194,3 +1194,382 @@ def test_separate_sqlite_and_chroma_staging_and_recovery_copy_failures(
     monkeypatch.undo()
     assert (data_dir / "mycodeai.db").exists()
     assert (data_dir / "chroma" / "chroma.sqlite3").exists()
+
+
+def test_advisory_lock_contention_timeout_and_crash_release(tmp_path: Path) -> None:
+    import subprocess
+
+    lock_dir = tmp_path / "lock_root"
+    lock_dir.mkdir()
+
+    # Existing unlocked lockfile must not block acquisition
+    (lock_dir / ".backup_manager.lock").write_bytes(b"\0")
+    with backup_manager._advisory_lock(lock_dir, timeout=1.0):
+        # Same-thread re-entrancy must not deadlock
+        with backup_manager._advisory_lock(lock_dir, timeout=1.0):
+            pass
+
+    # Process A holds lock; Process B times out; Process A crashes (os._exit); Process B acquires
+    holder_script = tmp_path / "hold_lock.py"
+    holder_script.write_text(
+        f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3])!r})
+from scripts import backup_manager
+
+with backup_manager._advisory_lock(Path({str(lock_dir)!r}), timeout=2.0):
+    print("LOCKED", flush=True)
+    time.sleep(5.0)
+    os._exit(1)
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, str(holder_script)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "LOCKED"
+        with pytest.raises(TimeoutError, match="Timed out"):
+            with backup_manager._advisory_lock(lock_dir, timeout=0.2):
+                pass
+    finally:
+        proc.kill()
+        proc.wait(timeout=2.0)
+
+    # After Process A terminates, OS releases lock and parent acquires cleanly
+    with backup_manager._advisory_lock(lock_dir, timeout=1.0):
+        pass
+
+
+def test_operation_level_cross_process_concurrency_and_multithread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import threading
+
+    data_dir = _create_sample_data_dir(tmp_path)
+    backup_root = tmp_path / "backups"
+    backup_dir = backup_manager.run_backup(
+        data_dir=data_dir,
+        backup_root=backup_root,
+        quiescence_check=lambda: True,
+    )
+    restore_target = tmp_path / "restore_target"
+    restore_target.mkdir()
+
+    # 1. Multi-thread contention: Thread 1 holds lock, Thread 2 times out
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _holder() -> None:
+        with backup_manager._advisory_lock(backup_root, timeout=2.0):
+            entered.set()
+            release.wait(timeout=5.0)
+
+    t = threading.Thread(target=_holder)
+    t.start()
+    assert entered.wait(timeout=2.0)
+    try:
+        with pytest.raises(TimeoutError):
+            with backup_manager._advisory_lock(backup_root, timeout=0.1):
+                pass
+    finally:
+        release.set()
+        t.join(timeout=2.0)
+
+    # 2. Cross-process operation-level contention on all 4 public operations
+    holder_script = tmp_path / "hold_op_lock.py"
+    holder_script.write_text(
+        f"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3])!r})
+from scripts import backup_manager
+
+with backup_manager._advisory_lock(Path({str(backup_root)!r}), timeout=2.0):
+    print("LOCKED", flush=True)
+    time.sleep(5.0)
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [sys.executable, str(holder_script)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "LOCKED"
+
+        orig_lock = backup_manager._advisory_lock
+        monkeypatch.setattr(
+            backup_manager,
+            "_advisory_lock",
+            lambda ld, timeout=10.0: orig_lock(ld, timeout=0.1),
+        )
+        with pytest.raises(TimeoutError):
+            backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True)
+        with pytest.raises(TimeoutError):
+            backup_manager.verify_backup(backup_dir)
+        with pytest.raises(TimeoutError):
+            backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True)
+        with pytest.raises(TimeoutError):
+            backup_manager.restore_backup(backup_dir, restore_target, quiescence_check=lambda: True)
+        monkeypatch.undo()
+    finally:
+        proc.kill()
+        proc.wait(timeout=2.0)
+
+    # After child exits, restore succeeds cleanly
+    res = backup_manager.restore_backup(backup_dir, restore_target, quiescence_check=lambda: True)
+    assert res["status"] == "restored"
+
+
+def test_direct_public_operation_cross_process_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    data_dir = _create_sample_data_dir(tmp_path)
+    backup_root = tmp_path / "backups"
+    b1 = backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True)
+    restore_target = tmp_path / "restore_target"
+    restore_target.mkdir()
+    restore_target_2 = tmp_path / "restore_target_2"
+    restore_target_2.mkdir()
+
+    def _run_pair(child_op: str, parent_fn: object) -> None:
+        script = tmp_path / f"child_{child_op}.py"
+        script.write_text(
+            f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3])!r})
+from scripts import backup_manager
+
+orig_run = backup_manager._run_backup_locked
+orig_rest = backup_manager._restore_backup_locked
+orig_ver = backup_manager._verify_backup_locked
+
+def _barrier(fn, *a, **kw):
+    print("ENTERED", flush=True)
+    sys.stdin.readline()
+    return fn(*a, **kw)
+
+if {child_op!r} == "run_backup":
+    backup_manager._run_backup_locked = lambda *a, **kw: _barrier(orig_run, *a, **kw)
+    backup_manager.run_backup(Path({str(data_dir)!r}), Path({str(backup_root)!r}), quiescence_check=lambda: True)
+elif {child_op!r} == "restore_backup":
+    backup_manager._restore_backup_locked = lambda *a, **kw: _barrier(orig_rest, *a, **kw)
+    backup_manager.restore_backup(Path({str(b1)!r}), Path({str(restore_target)!r}), quiescence_check=lambda: True)
+elif {child_op!r} == "verify_backup":
+    backup_manager._verify_backup_locked = lambda *a, **kw: _barrier(orig_ver, *a, **kw)
+    backup_manager.verify_backup(Path({str(b1)!r}))
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None and proc.stdin is not None
+            assert proc.stdout.readline().strip() == "ENTERED"
+            orig_lock = backup_manager._advisory_lock
+            monkeypatch.setattr(
+                backup_manager,
+                "_advisory_lock",
+                lambda ld, timeout=10.0: orig_lock(ld, timeout=0.1),
+            )
+            with pytest.raises(TimeoutError):
+                parent_fn()  # type: ignore[operator]
+            monkeypatch.undo()
+            proc.stdin.write("GO\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=10.0) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+    # A: run_backup vs cleanup_backups
+    _run_pair("run_backup", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True))
+    # B: restore_backup vs cleanup_backups
+    _run_pair("restore_backup", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True))
+    # C: restore_backup vs restore_backup
+    _run_pair("restore_backup", lambda: backup_manager.restore_backup(b1, restore_target_2, quiescence_check=lambda: True))
+    # D: verify_backup vs cleanup_backups
+    _run_pair("verify_backup", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True))
+    # E: verify_backup vs run_backup
+    _run_pair("verify_backup", lambda: backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True))
+
+
+def test_direct_public_operation_multithread_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    data_dir = _create_sample_data_dir(tmp_path)
+    backup_root = tmp_path / "backups"
+    b1 = backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True)
+    restore_target = tmp_path / "restore_target"
+    restore_target.mkdir()
+
+    def _run_mt_pair(attr: str, thread_fn: object) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        orig_fn = getattr(backup_manager, attr)
+
+        def _hook(*a, **kw):
+            entered.set()
+            release.wait(timeout=5.0)
+            return orig_fn(*a, **kw)
+
+        monkeypatch.setattr(backup_manager, attr, _hook)
+        t = threading.Thread(target=thread_fn)  # type: ignore[arg-type]
+        t.start()
+        assert entered.wait(timeout=5.0)
+        try:
+            orig_lock = backup_manager._advisory_lock
+            monkeypatch.setattr(
+                backup_manager,
+                "_advisory_lock",
+                lambda ld, timeout=10.0: orig_lock(ld, timeout=0.1),
+            )
+            with pytest.raises(TimeoutError):
+                backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True)
+        finally:
+            release.set()
+            t.join(timeout=5.0)
+            monkeypatch.undo()
+
+    _run_mt_pair("_run_backup_locked", lambda: backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True))
+    _run_mt_pair("_restore_backup_locked", lambda: backup_manager.restore_backup(b1, restore_target, quiescence_check=lambda: True))
+    _run_mt_pair("_verify_backup_locked", lambda: backup_manager.verify_backup(b1))
+
+
+def test_post_contention_public_operation_completion_and_process_termination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    data_dir = _create_sample_data_dir(tmp_path)
+    backup_root = tmp_path / "backups"
+    b1 = backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True)
+    restore_target = tmp_path / "restore_target"
+    restore_target.mkdir()
+    restore_target_2 = tmp_path / "restore_target_2"
+    restore_target_2.mkdir()
+
+    def _run_and_complete(child_op: str, competing_fn: object) -> None:
+        script = tmp_path / f"post_{child_op}.py"
+        script.write_text(
+            f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3])!r})
+from scripts import backup_manager
+
+orig_run = backup_manager._run_backup_locked
+orig_rest = backup_manager._restore_backup_locked
+orig_ver = backup_manager._verify_backup_locked
+
+def _barrier(fn, *a, **kw):
+    print("ENTERED", flush=True)
+    sys.stdin.readline()
+    return fn(*a, **kw)
+
+if {child_op!r} == "run_backup":
+    backup_manager._run_backup_locked = lambda *a, **kw: _barrier(orig_run, *a, **kw)
+    backup_manager.run_backup(Path({str(data_dir)!r}), Path({str(backup_root)!r}), quiescence_check=lambda: True)
+elif {child_op!r} == "restore_backup":
+    backup_manager._restore_backup_locked = lambda *a, **kw: _barrier(orig_rest, *a, **kw)
+    backup_manager.restore_backup(Path({str(b1)!r}), Path({str(restore_target)!r}), quiescence_check=lambda: True)
+elif {child_op!r} == "verify_backup":
+    backup_manager._verify_backup_locked = lambda *a, **kw: _barrier(orig_ver, *a, **kw)
+    backup_manager.verify_backup(Path({str(b1)!r}))
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None and proc.stdin is not None
+            assert proc.stdout.readline().strip() == "ENTERED"
+            proc.stdin.write("GO\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=10.0) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
+
+        # Competing public operation acquires lock and completes after child releases
+        competing_fn()  # type: ignore[operator]
+
+    _run_and_complete("run_backup", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True))
+    _run_and_complete("restore_backup", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True))
+    _run_and_complete("restore_backup", lambda: backup_manager.restore_backup(b1, restore_target_2, quiescence_check=lambda: True))
+    _run_and_complete("verify_backup", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True))
+    _run_and_complete("verify_backup", lambda: backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True))
+
+    # Process termination inside an actual public operation (verify_backup)
+    term_script = tmp_path / "term_verify.py"
+    term_script.write_text(
+        f"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parents[3])!r})
+from scripts import backup_manager
+
+def _hang(*a, **kw):
+    print("ENTERED", flush=True)
+    time.sleep(10.0)
+
+backup_manager._verify_backup_locked = _hang
+backup_manager.verify_backup(Path({str(b1)!r}))
+""",
+        encoding="utf-8",
+    )
+    tproc = subprocess.Popen([sys.executable, str(term_script)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert tproc.stdout is not None
+        assert tproc.stdout.readline().strip() == "ENTERED"
+    finally:
+        tproc.kill()
+        tproc.wait(timeout=2.0)
+
+    res = backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True)
+    assert res["dry_run"] is True
+
+
+def test_public_operation_exception_releases_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = _create_sample_data_dir(tmp_path)
+    backup_root = tmp_path / "backups"
+    b1 = backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True)
+    restore_target = tmp_path / "restore_target"
+    restore_target.mkdir()
+
+    for attr, fn in (
+        ("_run_backup_locked", lambda: backup_manager.run_backup(data_dir, backup_root, quiescence_check=lambda: True)),
+        ("_restore_backup_locked", lambda: backup_manager.restore_backup(b1, restore_target, quiescence_check=lambda: True)),
+        ("_verify_backup_locked", lambda: backup_manager.verify_backup(b1)),
+        ("_cleanup_backups_locked", lambda: backup_manager.cleanup_backups(keep=1, backup_root=backup_root, dry_run=True)),
+    ):
+        monkeypatch.setattr(backup_manager, attr, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        with pytest.raises(RuntimeError, match="boom"):
+            fn()
+        monkeypatch.undo()
+        assert backup_manager.verify_backup(b1)["status"] == "complete"

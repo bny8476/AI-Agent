@@ -56,3 +56,11 @@ backend\.venv313\Scripts\python.exe scripts\backup_manager.py cleanup --keep 3 -
 | `ROLLBACK_IN_PROGRESS` | Transitional | Transitional | Present (validated) | `RECOVERABLE_INCOMPLETE` (or `RECOVERY_REQUIRED` if invalid) |
 | `RECOVERY_REQUIRED` | Uncertain | Uncertain | Preserved | `RECOVERY_REQUIRED` (operator intervention) |
 | `RESTORE_COMPLETED` | Restored | Restored | Cleaned up | `RESTORE_COMPLETED` |
+
+## Advisory Cross-Process Locking
+
+`scripts/backup_manager.py` uses an advisory cross-process lock (`<backup_root>\.backup_manager.lock`) via `msvcrt.locking` on Windows (`fcntl.flock` on POSIX) to coordinate cooperating `run_backup()`, `verify_backup()`, `restore_backup()`, and `cleanup_backups()` calls.
+- Same-thread re-entrancy prevents deadlocks when `restore_backup()` invokes `verify_backup()`.
+- If another cooperating process holds the lock beyond `timeout`, `TimeoutError` is raised before any destructive operation.
+- OS-held locks are automatically released on process crash; an existing unlocked `.backup_manager.lock` file does not block acquisition.
+- Advisory locking coordinates cooperating MyCodeAI processes only and does not prevent external programs from modifying backup files.

@@ -22,10 +22,13 @@ import socket
 import sqlite3
 import stat
 import sys
+import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 # Ensure repo root is importable when invoked as a script.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +57,85 @@ def default_backup_root() -> Path:
     if local_app_data:
         return Path(local_app_data) / "MyCodeAI_backups"
     return Path.home() / "MyCodeAI_backups"
+
+
+_LOCK_STATE = threading.local()
+
+
+@contextmanager
+def _advisory_lock(lock_dir: Path, timeout: float = 10.0) -> Iterator[Path]:
+    """Cross-process advisory lock using msvcrt (Windows) or fcntl (POSIX), with same-thread re-entrancy."""
+    if _is_reparse_or_symlink(lock_dir):
+        raise RuntimeError(f"Lock directory cannot be a symlink/reparse point: {lock_dir}")
+    resolved_dir = lock_dir.resolve()
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    raw_lock_path = resolved_dir / ".backup_manager.lock"
+    if raw_lock_path.exists() and _is_reparse_or_symlink(raw_lock_path):
+        raise RuntimeError(f"Lockfile cannot be a symlink/reparse point: {raw_lock_path}")
+    lock_path = raw_lock_path.resolve()
+
+    held: dict[str, int] = getattr(_LOCK_STATE, "held", {})
+    key = str(lock_path)
+    if held.get(key, 0) > 0:
+        held[key] += 1
+        try:
+            yield lock_path
+        finally:
+            held[key] -= 1
+        return
+
+    fh = lock_path.open("a+b")
+    try:
+        fh.seek(0)
+        if lock_path.stat().st_size == 0:
+            fh.write(b"\0")
+            fh.flush()
+
+        deadline = time.monotonic() + timeout
+        acquired = False
+        while True:
+            try:
+                fh.seek(0)
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Timed out after {timeout}s waiting for advisory lock: {lock_path}"
+                    ) from exc
+                time.sleep(0.05)
+
+        held[key] = 1
+        _LOCK_STATE.held = held
+        try:
+            yield lock_path
+        finally:
+            held[key] -= 1
+            if held[key] <= 0:
+                held.pop(key, None)
+            if acquired:
+                try:
+                    fh.seek(0)
+                    if sys.platform == "win32":
+                        import msvcrt
+
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+    finally:
+        fh.close()
 
 
 def generate_backup_id() -> str:
@@ -417,6 +499,22 @@ def run_backup(
     backup_root.mkdir(parents=True, exist_ok=True)
     quiescence_check = quiescence_check or default_quiescence_check
 
+    with _advisory_lock(backup_root):
+        return _run_backup_locked(
+            data_dir=data_dir,
+            backup_root=backup_root,
+            quiescence_check=quiescence_check,
+            backup_id=backup_id,
+        )
+
+
+def _run_backup_locked(
+    data_dir: Path,
+    backup_root: Path,
+    quiescence_check: Callable[[], bool],
+    backup_id: str | None = None,
+) -> Path:
+
     required_bytes = estimate_required_bytes(data_dir)
     free_bytes = shutil.disk_usage(backup_root).free
     if free_bytes < required_bytes:
@@ -498,6 +596,11 @@ def _validate_manifest_relpath(rel_path: str) -> PurePosixPath:
 
 
 def verify_backup(backup_dir: Path) -> dict[str, Any]:
+    with _advisory_lock(backup_dir.parent):
+        return _verify_backup_locked(backup_dir)
+
+
+def _verify_backup_locked(backup_dir: Path) -> dict[str, Any]:
     manifest_path = backup_dir / "manifest.json"
     if not manifest_path.exists():
         raise FileNotFoundError(f"manifest.json not found in {backup_dir}")
@@ -604,6 +707,18 @@ def cleanup_backups(
     backup_root = backup_root or default_backup_root()
     if not backup_root.exists():
         return {"deleted": [], "kept": [], "dry_run": dry_run}
+    with _advisory_lock(backup_root):
+        return _cleanup_backups_locked(
+            keep=keep, backup_root=backup_root, dry_run=dry_run, confirm=confirm
+        )
+
+
+def _cleanup_backups_locked(
+    keep: int,
+    backup_root: Path,
+    dry_run: bool = True,
+    confirm: bool = False,
+) -> dict[str, Any]:
 
     complete_backups: list[Path] = []
     for entry in sorted(backup_root.iterdir()):
@@ -890,6 +1005,21 @@ def restore_backup(
     restore_id: str | None = None,
 ) -> dict[str, Any]:
     """Safely restore SQLite and ChromaDB from a verified backup with rollback."""
+    with _advisory_lock(backup_dir.resolve().parent):
+        return _restore_backup_locked(
+            backup_dir=backup_dir,
+            data_dir=data_dir,
+            quiescence_check=quiescence_check,
+            restore_id=restore_id,
+        )
+
+
+def _restore_backup_locked(
+    backup_dir: Path,
+    data_dir: Path,
+    quiescence_check: Callable[[], bool] | None = None,
+    restore_id: str | None = None,
+) -> dict[str, Any]:
     quiescence_check = quiescence_check or default_quiescence_check
     if not quiescence_check():
         raise RuntimeError("Services must be quiesced/stopped before restoring.")
