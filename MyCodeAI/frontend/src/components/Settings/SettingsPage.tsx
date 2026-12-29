@@ -8,6 +8,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { changePassword, deleteAccount } from "../../services/auth";
 import { safeGetItem, safeSetItem } from "../../utils/safeStorage";
 import { fetchSystemStatus, SystemStatusResult } from "../../services/systemStatus";
+import { listAdminUsers, updateUserActiveStatus, type AdminUserSummary } from "../../services/admin";
 
 interface SettingsPageProps {
   userName: string;
@@ -26,6 +27,7 @@ interface SettingsPageProps {
   onFollowUpsChange?: (val: boolean) => void;
   onAccountDeleted?: () => void;
   onClose: () => void;
+  currentUser?: { user_id: string; username?: string; email?: string | null; role: string } | null;
 }
 
 const ALLOWED_DEFAULT_MODELS = ["Qwen3-0.6B"] as const;
@@ -63,6 +65,7 @@ function writeBoolPref(key: string, value: boolean): void {
 }
 
 export function SettingsPage({
+  currentUser,
   userName,
   onUserNameChange,
   showTimestamps: showTimestampsProp,
@@ -167,6 +170,53 @@ export function SettingsPage({
 
   const [systemStatus, setSystemStatus] = useState<SystemStatusResult | null>(null);
   const [systemStatusLoading, setSystemStatusLoading] = useState(false);
+
+  const [adminUsers, setAdminUsers] = useState<AdminUserSummary[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminUpdatingId, setAdminUpdatingId] = useState<string | null>(null);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminSuccess, setAdminSuccess] = useState<string | null>(null);
+
+  const loadAdminUsers = async () => {
+    if (adminLoading || currentUser?.role !== "admin") return;
+    setAdminLoading(true);
+    setAdminError(null);
+    try {
+      const users = await listAdminUsers();
+      setAdminUsers(users);
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : "Failed to load users.");
+    } finally {
+      setAdminLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (currentUser?.role === "admin") {
+      void loadAdminUsers();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.role]);
+
+  const handleToggleUserStatus = async (target: AdminUserSummary) => {
+    if (adminUpdatingId || target.user_id === currentUser?.user_id) return;
+    setAdminUpdatingId(target.user_id);
+    setAdminError(null);
+    setAdminSuccess(null);
+    try {
+      const nextActive = !target.is_active;
+      await updateUserActiveStatus(target.user_id, nextActive);
+      setAdminSuccess(
+        `User ${target.email || target.user_id} ${nextActive ? "reactivated" : "suspended"}.`
+      );
+      const refreshed = await listAdminUsers();
+      setAdminUsers(refreshed);
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : "Failed to update user status.");
+    } finally {
+      setAdminUpdatingId(null);
+    }
+  };
 
   const handleRefreshSystemStatus = async () => {
     if (systemStatusLoading) return;
@@ -399,6 +449,52 @@ export function SettingsPage({
                 </div>
               )}
             </section>
+            {currentUser?.role === "admin" && (
+              <section className="settings-section" aria-label="Administration">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <h2>Administration</h2>
+                  <button
+                    type="button"
+                    disabled={adminLoading}
+                    onClick={() => void loadAdminUsers()}
+                    className="settings-secondary-btn"
+                  >
+                    {adminLoading ? "Loading..." : "Refresh Users"}
+                  </button>
+                </div>
+                {adminError && <p className="settings-desc" role="alert">{adminError}</p>}
+                {adminSuccess && <p className="settings-desc" role="status">{adminSuccess}</p>}
+                {adminLoading && adminUsers.length === 0 ? (
+                  <p className="settings-desc">Loading users...</p>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginTop: "0.5rem" }}>
+                    {adminUsers.map((u) => {
+                      const isSelf = u.user_id === currentUser?.user_id;
+                      const isBusy = adminUpdatingId === u.user_id;
+                      return (
+                        <div
+                          key={u.user_id}
+                          style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem" }}
+                        >
+                          <span>
+                            <strong>{u.email || u.user_id}</strong> ({u.role}) —{" "}
+                            <span>{u.is_active ? "Active" : "Suspended"}</span>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSelf || isBusy}
+                            onClick={() => void handleToggleUserStatus(u)}
+                            className="settings-secondary-btn"
+                          >
+                            {isBusy ? "Updating..." : u.is_active ? "Suspend" : "Reactivate"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
             <section className="settings-section">
               <h2>{t("settings.appearance.title")}</h2>
               <p className="settings-desc">{t("settings.appearance.desc")}</p>

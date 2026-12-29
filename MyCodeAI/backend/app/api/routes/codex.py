@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import re
@@ -7,8 +8,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from backend.app.agent.codex_agent import CodexAgent
 from backend.app.api.dependencies import (
     get_llm_provider,
     get_project_manager,
@@ -34,7 +36,13 @@ from backend.app.llm.base import (
     LLMProviderUnavailableError,
     LLMTimeoutError,
 )
-from backend.app.models.chat import ChatRequest, ChatResponse
+from backend.app.llm.queue import (
+    InferenceDuplicateUserError,
+    InferenceQueueFullError,
+    InferenceQueueTimeoutError,
+    inference_queue,
+)
+from backend.app.models.chat import ChatMessageSchema, ChatRequest, ChatResponse
 from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
 from backend.app.rag.retrieval import RAGRetrievalService
 from backend.app.security.path_validator import PathValidationError, PathValidator
@@ -1710,6 +1718,67 @@ def propose_codex_diff(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+class CodexAgentRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=16_000)
+    history: List[ChatMessageSchema] = Field(default_factory=list, max_length=50)
+    project_id: Optional[str] = None
+
+
+class CodexAgentResponse(BaseModel):
+    content: str
+    model: str
+
+
+@router.post("/codex/agent", response_model=CodexAgentResponse)
+async def execute_codex_agent(
+    payload: CodexAgentRequest,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    llm: LLMProvider = Depends(get_llm_provider),
+    project_manager: ProjectManager = Depends(get_project_manager),
+) -> CodexAgentResponse:
+    if payload.project_id:
+        try:
+            project_manager.get_project(payload.project_id, owner_id=current_user.user_id)
+        except ProjectNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.") from exc
+
+    agent = CodexAgent(settings=settings, llm=llm, project_manager=project_manager)
+    try:
+        async with inference_queue.slot(current_user.user_id):
+            response = await asyncio.wait_for(
+                agent.run(
+                    message=payload.message,
+                    history=payload.history,
+                    project_id=payload.project_id,
+                    owner_id=current_user.user_id,
+                ),
+                timeout=120.0,
+            )
+        return CodexAgentResponse(content=response.content, model=response.model)
+    except InferenceDuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except InferenceQueueFullError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except (InferenceQueueTimeoutError, asyncio.TimeoutError, LLMTimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Codex agent execution timed out.",
+        ) from exc
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LLM provider is currently unavailable.",
+        ) from exc
+    except LLMConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="LLM configuration error.",
+        ) from exc
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.") from exc
+
+
 @router.get("/codex/diff/{proposal_id}", response_model=DiffProposalRecord)
 def get_codex_diff(
     proposal_id: str,
@@ -1751,6 +1820,67 @@ def apply_codex_diff(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+class CodexAgentRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=16_000)
+    history: List[ChatMessageSchema] = Field(default_factory=list, max_length=50)
+    project_id: Optional[str] = None
+
+
+class CodexAgentResponse(BaseModel):
+    content: str
+    model: str
+
+
+@router.post("/codex/agent", response_model=CodexAgentResponse)
+async def execute_codex_agent(
+    payload: CodexAgentRequest,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    llm: LLMProvider = Depends(get_llm_provider),
+    project_manager: ProjectManager = Depends(get_project_manager),
+) -> CodexAgentResponse:
+    if payload.project_id:
+        try:
+            project_manager.get_project(payload.project_id, owner_id=current_user.user_id)
+        except ProjectNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.") from exc
+
+    agent = CodexAgent(settings=settings, llm=llm, project_manager=project_manager)
+    try:
+        async with inference_queue.slot(current_user.user_id):
+            response = await asyncio.wait_for(
+                agent.run(
+                    message=payload.message,
+                    history=payload.history,
+                    project_id=payload.project_id,
+                    owner_id=current_user.user_id,
+                ),
+                timeout=120.0,
+            )
+        return CodexAgentResponse(content=response.content, model=response.model)
+    except InferenceDuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except InferenceQueueFullError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except (InferenceQueueTimeoutError, asyncio.TimeoutError, LLMTimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Codex agent execution timed out.",
+        ) from exc
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LLM provider is currently unavailable.",
+        ) from exc
+    except LLMConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="LLM configuration error.",
+        ) from exc
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.") from exc
+
+
 @router.post("/codex/diff/{snapshot_id}/rollback")
 def rollback_codex_diff(
     snapshot_id: str,
@@ -1772,3 +1902,64 @@ def rollback_codex_diff(
         }
     except (DiffProposalError, PathValidationError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+class CodexAgentRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=16_000)
+    history: List[ChatMessageSchema] = Field(default_factory=list, max_length=50)
+    project_id: Optional[str] = None
+
+
+class CodexAgentResponse(BaseModel):
+    content: str
+    model: str
+
+
+@router.post("/codex/agent", response_model=CodexAgentResponse)
+async def execute_codex_agent(
+    payload: CodexAgentRequest,
+    current_user: User = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+    llm: LLMProvider = Depends(get_llm_provider),
+    project_manager: ProjectManager = Depends(get_project_manager),
+) -> CodexAgentResponse:
+    if payload.project_id:
+        try:
+            project_manager.get_project(payload.project_id, owner_id=current_user.user_id)
+        except ProjectNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.") from exc
+
+    agent = CodexAgent(settings=settings, llm=llm, project_manager=project_manager)
+    try:
+        async with inference_queue.slot(current_user.user_id):
+            response = await asyncio.wait_for(
+                agent.run(
+                    message=payload.message,
+                    history=payload.history,
+                    project_id=payload.project_id,
+                    owner_id=current_user.user_id,
+                ),
+                timeout=120.0,
+            )
+        return CodexAgentResponse(content=response.content, model=response.model)
+    except InferenceDuplicateUserError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except InferenceQueueFullError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except (InferenceQueueTimeoutError, asyncio.TimeoutError, LLMTimeoutError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Codex agent execution timed out.",
+        ) from exc
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LLM provider is currently unavailable.",
+        ) from exc
+    except LLMConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="LLM configuration error.",
+        ) from exc
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.") from exc

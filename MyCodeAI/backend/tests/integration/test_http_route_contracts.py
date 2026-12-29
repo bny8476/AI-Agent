@@ -27,9 +27,12 @@ PUBLIC_ALLOWLIST = {
 
 # Explicit inventory of all 50 protected OpenAPI routes covered by this contract suite
 COVERED_PROTECTED_ROUTES = {
+    ("GET", "/api/admin/users"),
+    ("POST", "/api/admin/users/{user_id}/status"),
     ("POST", "/api/chat"),
     ("POST", "/api/chat/stream"),
     ("POST", "/api/codex"),
+    ("POST", "/api/codex/agent"),
     ("POST", "/api/codex/apply-edit"),
     ("POST", "/api/codex/diff/propose"),
     ("GET", "/api/codex/diff/{proposal_id}"),

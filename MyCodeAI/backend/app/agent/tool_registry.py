@@ -1,8 +1,9 @@
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
-from backend.app.security.command_runner import run_safe_command
+from backend.app.security.command_runner import run_safe_command, run_safe_command_async
 from backend.app.security.path_validator import PathValidator
 from backend.app.tools.search.search_code import search_code
 from backend.app.tools.search.search_files import iter_workspace_files
@@ -169,14 +170,13 @@ class ToolRegistry:
     def list_tools(self) -> List[ToolSpec]:
         return list(self._tools.values())
 
-    def execute(
+    def _prepare_execution(
         self,
         name: str,
-        workspace_root: str | Path,
         *,
         approved: bool = False,
         **kwargs: Any,
-    ) -> Any:
+    ) -> Tuple[ToolSpec, Dict[str, Any]]:
         spec = self._tools.get(name)
         if spec is None:
             raise ToolNotFoundError(f"Tool '{name}' is not registered.")
@@ -185,4 +185,28 @@ class ToolRegistry:
                 f"Tool '{name}' requires explicit user approval before execution."
             )
         validated_kwargs = _validate_tool_args(name, kwargs)
+        return spec, validated_kwargs
+
+    def execute(
+        self,
+        name: str,
+        workspace_root: str | Path,
+        *,
+        approved: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        spec, validated_kwargs = self._prepare_execution(name, approved=approved, **kwargs)
         return spec.handler(workspace_root, **validated_kwargs)
+
+    async def execute_async(
+        self,
+        name: str,
+        workspace_root: str | Path,
+        *,
+        approved: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        if name == "run_command":
+            _, validated_kwargs = self._prepare_execution(name, approved=approved, **kwargs)
+            return await run_safe_command_async(workspace_root, approved=approved, **validated_kwargs)
+        return await asyncio.to_thread(self.execute, name, workspace_root, approved=approved, **kwargs)

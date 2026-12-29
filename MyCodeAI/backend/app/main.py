@@ -17,6 +17,7 @@ from backend.app.api.routes.projects import router as projects_router
 from backend.app.api.routes.rag import router as rag_router
 from backend.app.api.routes.search import router as search_router
 from backend.app.api.routes.terminal import router as terminal_router
+from backend.app.api.routes.admin import router as admin_router
 from backend.app.auth.routes import router as auth_router
 from backend.app.auth.routes import verify_csrf_token
 from backend.app.config.settings import get_settings
@@ -142,6 +143,7 @@ def create_app() -> FastAPI:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
+    app.include_router(admin_router)
     app.include_router(auth_router)
     app.include_router(health_router)
     app.include_router(chat_router)

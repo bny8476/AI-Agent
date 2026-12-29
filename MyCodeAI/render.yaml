@@ -5,7 +5,7 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.lock.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: PYTHONPATH=.. uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
       - key: APP_ENV
@@ -23,7 +23,7 @@ services:
       - key: CHROMA_HOST
         sync: false
       - key: CHROMA_PORT
-        value: "8000"
+        value: "443"
       - key: CHROMA_SSL
         value: "true"
       - key: CHROMA_AUTH_TOKEN
@@ -34,7 +34,7 @@ services:
         generateValue: true
       - key: CORS_ORIGINS
         sync: false
-      - key: TRUSTED_HOSTS
+      - key: ALLOWED_HOSTS
         sync: false
       - key: COOKIE_SAMESITE
         value: none

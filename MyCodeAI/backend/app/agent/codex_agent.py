@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -74,7 +75,8 @@ class CodexAgent:
                 workspace_path = proj.workspace_path
             except ProjectNotFoundError:
                 workspace_path = None
-            project_context = self._context_builder.build(
+            project_context = await asyncio.to_thread(
+                self._context_builder.build,
                 project_id=project_id,
                 query=message,
                 owner_id=owner_id,
@@ -100,8 +102,13 @@ class CodexAgent:
             raw_json = text[len("TOOL_CALL:") :].strip()
             try:
                 tool_name, tool_args = _parse_tool_call(raw_json)
-                result = self._tools.execute(tool_name, workspace_path, **tool_args)
+                if hasattr(self._tools, "execute_async"):
+                    result = await self._tools.execute_async(tool_name, workspace_path, **tool_args)
+                else:
+                    result = await asyncio.to_thread(self._tools.execute, tool_name, workspace_path, **tool_args)
                 result_str = str(result)[:max_out]
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 result_str = f"TOOL_ERROR: {exc}"
 
