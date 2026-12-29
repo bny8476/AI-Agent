@@ -139,11 +139,14 @@ async def test_windows_taskkill_failure_records_uncertain_gate_and_recovers(tmp_
     async with q.slot("chat-user"):
         assert q.active_count == 1
 
-    # Recover when process tree termination is confirmed
-    with patch.object(command_runner, "_terminate_windows_tree", new=AsyncMock(return_value="confirmed")):
-        res = await run_safe_command_async(tmp_path, [sys.executable, "-c", "print('ok')"])
-        assert res.returncode == 0
-        assert not command_runner._uncertain_processes
+    # Recover when process tree termination is confirmed (with platform patched to Windows)
+    with patch.object(command_runner, "sys", SimpleNamespace(platform="win32")):
+        with patch.object(command_runner, "_terminate_windows_tree", new=AsyncMock(return_value="confirmed")):
+            await command_runner._check_and_recover_codex_gate()
+            assert not command_runner._uncertain_processes
+
+    res = await run_safe_command_async(tmp_path, [sys.executable, "-c", "print('ok')"])
+    assert res.returncode == 0
 
 
 @pytest.mark.asyncio

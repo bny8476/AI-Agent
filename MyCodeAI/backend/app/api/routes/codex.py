@@ -1820,3 +1820,26 @@ def apply_codex_diff(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+
+
+@router.post("/codex/diff/{snapshot_id}/rollback")
+def rollback_codex_diff(
+    snapshot_id: str,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        with _hunk_diff_manager._lock:
+            snap = _hunk_diff_manager._snapshots.get(snapshot_id)
+        if not snap or snap.owner_id != current_user.user_id:
+            raise DiffProposalError("Rollback snapshot not found or expired.")
+        restored_files = _hunk_diff_manager.rollback_snapshot(
+            snapshot_id=snapshot_id,
+            owner_id=current_user.user_id,
+            workspace_root=snap.workspace_root,
+        )
+        return {
+            "snapshot_id": snapshot_id,
+            "restored_files": restored_files,
+        }
+    except (DiffProposalError, PathValidationError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
