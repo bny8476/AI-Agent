@@ -1,5 +1,6 @@
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from backend.app.rag.embeddings import EmbeddingClient, EmbeddingError
@@ -72,6 +73,7 @@ class RAGIngestionService:
             chunk_id = f"{user_id}:{target_id}:{version_id}:{idx}"
             meta = dict(seg.metadata)
             meta["version_id"] = version_id
+            meta.setdefault("created_at", datetime.now(timezone.utc).isoformat())
             new_ids.append(chunk_id)
             records.append(VectorRecord(id=chunk_id, text=seg.text, embedding=vec, metadata=meta))
 

@@ -29,6 +29,7 @@ PUBLIC_ALLOWLIST = {
 COVERED_PROTECTED_ROUTES = {
     ("GET", "/api/admin/users"),
     ("POST", "/api/admin/users/{user_id}/status"),
+    ("POST", "/api/admin/rag/reconcile"),
     ("POST", "/api/chat"),
     ("POST", "/api/chat/stream"),
     ("POST", "/api/codex"),
@@ -350,3 +351,24 @@ def test_ownership_terminal_workspace_and_session_user_a_vs_user_b(route_app, tm
         assert client.delete(f"/api/terminal/sessions/{session_id}").status_code in (200, 204)
     finally:
         route_app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_frontend_rollback_path_matches_backend_route() -> None:
+    from pathlib import Path
+
+    import pytest
+
+    from backend.app.api.routes import codex as codex_routes
+
+    api_ts_path = Path(__file__).resolve().parents[3] / "frontend" / "src" / "services" / "api.ts"
+    if not api_ts_path.exists():
+        pytest.skip("frontend/src/services/api.ts not found in this environment")
+    api_ts = api_ts_path.read_text(encoding="utf-8")
+    assert "/codex/diff/${encodeURIComponent(snapshotId)}/rollback" in api_ts
+    registered = {
+        (method, route.path)
+        for route in codex_routes.router.routes
+        if hasattr(route, "methods")
+        for method in route.methods
+    }
+    assert ("POST", "/api/codex/diff/{snapshot_id}/rollback") in registered

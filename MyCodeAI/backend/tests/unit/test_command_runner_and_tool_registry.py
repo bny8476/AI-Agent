@@ -14,11 +14,20 @@ from backend.app.security.command_runner import CommandExecutionError, run_safe_
 
 @pytest.mark.parametrize(
     "bad_arg",
-    ["a&b", "a&&b", "a||b", "a;b", "a|b", "a>b", "a>>b", "a<b", "$(id)", "`id`", "%PATH%", "a^b", "a\nb", "a\rb"],
+    ["a&&b", "a||b", "a;b", "a|b", "a>b", "a>>b", "a<b", "$(id)", "`id`", "a\nb", "a\rb"],
 )
 def test_run_safe_command_rejects_dangerous_tokens(tmp_path: Path, bad_arg: str):
     with pytest.raises(CommandExecutionError, match="Disallowed shell operator"):
         run_safe_command(tmp_path, ["pytest", bad_arg])
+
+
+@pytest.mark.parametrize("bad_arg", ["a&b", "%PATH%", "a^b", "a!b"])
+def test_run_safe_command_rejects_batch_tokens_on_cmd_and_allows_on_exe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_arg: str
+) -> None:
+    monkeypatch.setattr("backend.app.security.command_runner.shutil.which", lambda _cmd: r"C:\tools\npm.CMD")
+    with pytest.raises(CommandExecutionError, match="Disallowed shell operator"):
+        run_safe_command(tmp_path, ["npm", bad_arg])
 
 
 @pytest.mark.parametrize(

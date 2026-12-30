@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -9,28 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from backend.app.security.arg_filter import validate_command_args
 from backend.app.security.path_validator import PathValidator
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_COMMANDS: Set[str] = {"pytest", "python", "git", "ls", "dir", "npm"}
 BLOCKED_COMMANDS: Set[str] = {"rm", "del", "rmdir", "format", "shutdown", "mkfs", "dd"}
-_DANGEROUS_ARG_TOKENS: tuple[str, ...] = (
-    "&&",
-    "||",
-    "&",
-    ";",
-    "|",
-    ">",
-    ">>",
-    "<",
-    "$(",
-    "`",
-    "%",
-    "^",
-    "\n",
-    "\r",
-)
 _MIN_TIMEOUT_SECONDS = 1
 _MAX_TIMEOUT_SECONDS = 30
 _MAX_STREAM_BYTES = 65_536
@@ -89,10 +75,10 @@ def _validate_command_and_args(
             f"timeout_seconds must be an integer between {_MIN_TIMEOUT_SECONDS} and {_MAX_TIMEOUT_SECONDS}."
         )
 
-    for arg in args:
-        for tok in _DANGEROUS_ARG_TOKENS:
-            if tok in arg:
-                raise CommandExecutionError(f"Disallowed shell operator '{tok}' in command argument.")
+    try:
+        validate_command_args(args, resolved_executable=shutil.which(args[0]))
+    except ValueError as exc:
+        raise CommandExecutionError(str(exc)) from exc
 
     validator = PathValidator(workspace_root)
     executable = Path(args[0]).name.lower()

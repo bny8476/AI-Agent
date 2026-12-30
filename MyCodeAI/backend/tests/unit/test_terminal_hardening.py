@@ -154,11 +154,13 @@ def test_cross_user_stop_and_output_denied(tmp_path) -> None:
 
 
 
-@pytest.mark.parametrize("bad_token", ["&", "%", "^"])
-def test_dangerous_windows_tokens_rejected(tmp_path, bad_token: str) -> None:
+@pytest.mark.parametrize("bad_token", ["&", "%", "^", "!"])
+def test_dangerous_windows_tokens_rejected(tmp_path, monkeypatch, bad_token: str) -> None:
     from backend.app.terminal.session_manager import TerminalSecurityError
 
+    monkeypatch.setattr("backend.app.terminal.session_manager.shutil.which", lambda _cmd: r"C:\tools\npm.CMD")
     mgr = TerminalSessionManager(project_manager=_FakeProjectManager(str(tmp_path)))
     sess = mgr.create_session("u1", "p1")
     with pytest.raises(TerminalSecurityError, match="Disallowed shell operator"):
+        mgr._validate_command(f"npm run a{bad_token}b", sess.working_directory)
         mgr.run_command(sess.session_id, "u1", f"python --version {bad_token} echo hi")

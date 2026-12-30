@@ -1,5 +1,7 @@
+import logging
 import threading
-from typing import List
+from datetime import datetime
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -12,6 +14,7 @@ from backend.app.database.models import User
 from backend.app.rag.reconcile import reconcile_rag_documents
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
 _reconcile_lock = threading.Lock()
 
 
@@ -28,6 +31,8 @@ class UserStatusUpdateRequest(BaseModel):
 
 class RAGReconcileRequest(BaseModel):
     dry_run: bool = True
+    confirm: bool = False
+    assume_old_before: Optional[datetime] = None
 
 
 class RAGReconcileResponse(BaseModel):
@@ -41,6 +46,9 @@ class RAGReconcileResponse(BaseModel):
     ambiguous_records: int
     deleted_documents: int
     skipped_concurrent: int
+    skipped_young: int = 0
+    skipped_unknown_age: int = 0
+    unknown_age_candidates: int = 0
     failed_count: int
     failed_deletions: List[str]
 
@@ -48,17 +56,27 @@ class RAGReconcileResponse(BaseModel):
 @router.post("/rag/reconcile", response_model=RAGReconcileResponse)
 def reconcile_rag_endpoint(
     payload: RAGReconcileRequest | None = None,
-    _admin: User = Depends(require_admin),
+    current_admin: User = Depends(require_admin),
 ) -> RAGReconcileResponse:
     """Manually trigger RAG reconciliation (process-local single-flight lock)."""
     dry_run = True if payload is None else payload.dry_run
+    confirm = False if payload is None else payload.confirm
+    assume_old_before = None if payload is None else payload.assume_old_before
+    if assume_old_before is not None and not dry_run and not confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="assume_old_before with dry_run=false requires confirm=true.",
+        )
     if not _reconcile_lock.acquire(blocking=False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="RAG reconciliation is already in progress.",
         )
     try:
-        report = reconcile_rag_documents(apply=not dry_run)
+        report = reconcile_rag_documents(
+            apply=not dry_run,
+            assume_old_before=assume_old_before,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -68,7 +86,23 @@ def reconcile_rag_endpoint(
         _reconcile_lock.release()
 
     failed_count = int(report.get("failed_count", 0))
+    skipped_young = int(report.get("skipped_young", 0))
+    skipped_unknown_age = int(report.get("skipped_unknown_age", 0))
+    unknown_age_candidates = int(report.get("unknown_age_candidates", 0))
     result_status = "completed_with_errors" if failed_count > 0 else "completed"
+    logger.info(
+        "Admin RAG reconcile: user_id=%s dry_run=%s confirm=%s assume_old_before=%s orphan_candidates=%d unknown_age_candidates=%d deleted_documents=%d skipped_young=%d skipped_unknown_age=%d failed_count=%d",
+        current_admin.user_id,
+        dry_run,
+        confirm,
+        assume_old_before.isoformat() if assume_old_before is not None else None,
+        len(report["orphan_vectors"]),
+        unknown_age_candidates,
+        int(report["deleted_documents"]),
+        skipped_young,
+        skipped_unknown_age,
+        failed_count,
+    )
     return RAGReconcileResponse(
         dry_run=bool(report["dry_run"]),
         status=result_status,
@@ -80,6 +114,9 @@ def reconcile_rag_endpoint(
         ambiguous_records=int(report["ambiguous_records"]),
         deleted_documents=int(report["deleted_documents"]),
         skipped_concurrent=int(report["skipped_concurrent"]),
+        skipped_young=skipped_young,
+        skipped_unknown_age=skipped_unknown_age,
+        unknown_age_candidates=unknown_age_candidates,
         failed_count=failed_count,
         failed_deletions=list(report.get("failed_deletions", [])),
     )

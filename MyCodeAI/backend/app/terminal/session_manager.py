@@ -1,6 +1,7 @@
 import os
 import secrets
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -11,10 +12,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from backend.app.projects.manager import ProjectManager
+from backend.app.security.arg_filter import validate_command_args
 from backend.app.security.command_runner import ALLOWED_COMMANDS, BLOCKED_COMMANDS
 from backend.app.security.path_validator import PathValidator
 
-_DANGEROUS_ARG_TOKENS: Set[str] = {"&&", "||", "&", ";", "|", ">", ">>", "<", "$(", "`", "%", "^", "\n", "\r"}
 _BLOCKED_INTERPRETERS: Set[str] = {"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "wscript", "cscript", "mshta"}
 _BLOCKED_GIT_SUBCOMMANDS: Set[str] = {"config", "credential", "remote", "push", "clone"}
 _BLOCKED_NPM_SUBCOMMANDS: Set[str] = {"exec", "publish", "login", "adduser", "config"}
@@ -217,12 +218,13 @@ class TerminalSessionManager:
     def _validate_command(self, command_str: str, working_directory: str) -> List[str]:
         if len(command_str) > self._max_cmd_len:
             raise TerminalLimitError("Command exceeds maximum allowed length.")
-        for tok in _DANGEROUS_ARG_TOKENS:
-            if tok in command_str:
-                raise TerminalSecurityError(f"Disallowed shell operator '{tok}' in command.")
         args = shlex.split(command_str, posix=(os.name != "nt"))
         if not args:
             raise TerminalSecurityError("Empty command is not allowed.")
+        try:
+            validate_command_args(args, resolved_executable=shutil.which(args[0]))
+        except ValueError as exc:
+            raise TerminalSecurityError(str(exc)) from exc
         if len(args) > _MAX_ARGS:
             raise TerminalLimitError(f"Too many arguments (max {_MAX_ARGS}).")
 

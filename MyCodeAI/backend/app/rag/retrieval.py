@@ -101,6 +101,22 @@ def _classify_subquery_candidate(subquery: str, chunk: "RetrievedChunk") -> int:
     return 1
 
 
+def _deduplicate_chunks(chunks: List["RetrievedChunk"]) -> List["RetrievedChunk"]:
+    """Remove exact duplicate chunks in O(n) while preserving highest-ranked order."""
+    seen: set[str] = set()
+    unique: List[RetrievedChunk] = []
+    for chunk in chunks:
+        if chunk.source_type == "code":
+            key = chunk.text.replace("\r\n", "\n").replace("\r", "\n")
+        else:
+            key = " ".join(chunk.text.replace("\r\n", "\n").replace("\r", "\n").split())
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(chunk)
+    return unique
+
+
 class RetrievalError(Exception):
     """Raised when RAG retrieval fails or receives invalid inputs."""
 
@@ -226,9 +242,7 @@ class RAGRetrievalService:
                         source_type="document",
                     )
                 )
-                if len(filtered) >= k:
-                    break
-        return filtered
+        return _deduplicate_chunks(filtered)[:k]
 
     async def retrieve_code(
         self,
@@ -290,7 +304,7 @@ class RAGRetrievalService:
 
         impl_scored.sort(key=lambda item: (item[0], item[1].distance))
         impl_chunks = [item[1] for item in impl_scored]
-        return (impl_chunks + import_chunks)[:k]
+        return _deduplicate_chunks(impl_chunks + import_chunks)[:k]
 
     def _format_code_chunk(self, project_id: str, chunk: RetrievedChunk) -> str:
         fpath = chunk.metadata.get("file_path", "file")

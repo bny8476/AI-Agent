@@ -97,7 +97,7 @@ def test_reconcile_cases_abcd_pagination_dry_run_and_apply(tmp_path: Path) -> No
 
     # Apply deletes only Case A orphan; preserves doc_ok, doc_inc, amb1, and rag_code
     applied = reconcile.reconcile_rag_documents(
-        session_factory=Session, vector_store=vs, apply=True, batch_size=2
+        session_factory=Session, vector_store=vs, apply=True, batch_size=2, min_age_minutes=0
     )
     assert applied["dry_run"] is False
     assert applied["deleted_documents"] == 1
@@ -135,7 +135,7 @@ def test_reconcile_concurrent_upload_protection(tmp_path: Path) -> None:
         return Session()
 
     res = reconcile.reconcile_rag_documents(
-        session_factory=racing_session_factory, vector_store=vs, apply=True
+        session_factory=racing_session_factory, vector_store=vs, apply=True, min_age_minutes=0
     )
     assert res["deleted_documents"] == 0
     assert res["skipped_concurrent"] == 1

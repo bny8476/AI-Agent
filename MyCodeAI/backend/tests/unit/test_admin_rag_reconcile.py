@@ -23,7 +23,24 @@ def admin_client():
 def test_reconcile_endpoint_requires_admin() -> None:
     client = TestClient(app)
     resp = client.post("/api/admin/rag/reconcile")
-    assert resp.status_code in {401, 403}
+    assert resp.status_code == 401
+
+    normal_user = User(user_id="user-1", username="bob", password_hash="x", role="user", is_active=True)
+    app.dependency_overrides[admin_routes.require_admin] = admin_routes.require_admin
+    from backend.app.auth.dependencies import get_current_user
+
+    app.dependency_overrides[get_current_user] = lambda: normal_user
+    try:
+        resp_forbidden = client.post("/api/admin/rag/reconcile")
+        assert resp_forbidden.status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        app.dependency_overrides.pop(admin_routes.require_admin, None)
+
+
+def test_reconcile_endpoint_malformed_input_returns_422(admin_client: TestClient) -> None:
+    resp = admin_client.post("/api/admin/rag/reconcile", json={"dry_run": "not-a-bool"})
+    assert resp.status_code == 422
 
 
 def test_reconcile_endpoint_defaults_to_dry_run_and_supports_apply(
@@ -31,7 +48,7 @@ def test_reconcile_endpoint_defaults_to_dry_run_and_supports_apply(
 ) -> None:
     calls: list[bool] = []
 
-    def _fake_reconcile(*, apply: bool = False):
+    def _fake_reconcile(*, apply: bool = False, assume_old_before=None):
         calls.append(apply)
         return {
             "dry_run": not apply,
@@ -106,6 +123,7 @@ def test_reconcile_partial_deletion_failure_and_db_check_failure() -> None:
         session_factory=lambda: db,
         vector_store=vs,
         apply=True,
+        min_age_minutes=0,
     )
     assert report["deleted_documents"] == 1
     assert report["failed_count"] == 1
@@ -124,6 +142,7 @@ def test_reconcile_partial_deletion_failure_and_db_check_failure() -> None:
         session_factory=lambda: next(sessions),
         vector_store=vs2,
         apply=True,
+        min_age_minutes=0,
     )
     assert report2["deleted_documents"] == 0
     assert report2["failed_count"] == 2
@@ -150,10 +169,11 @@ def test_reconcile_failed_deletions_bounded_to_50_and_status(
     monkeypatch.setattr(
         admin_routes,
         "reconcile_rag_documents",
-        lambda *, apply=False: reconcile_rag_documents(
+        lambda *, apply=False, assume_old_before=None: reconcile_rag_documents(
             session_factory=lambda: db,
             vector_store=vs,
             apply=apply,
+            min_age_minutes=0,
         ),
     )
 
@@ -166,3 +186,261 @@ def test_reconcile_failed_deletions_bounded_to_50_and_status(
     assert len(body["failed_deletions"]) == 50
     assert body["failed_deletions"][0] == "doc-00"
     assert body["failed_deletions"][-1] == "doc-49"
+
+
+def test_reconcile_endpoint_writes_audit_log(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(
+        admin_routes,
+        "reconcile_rag_documents",
+        lambda *, apply=False, assume_old_before=None: {
+            "dry_run": not apply,
+            "db_documents": 1,
+            "scanned_chunks": 2,
+            "orphan_vectors": [{"user_id": "u1", "document_id": "d1", "chunks": 1}],
+            "missing_vectors": [],
+            "incomplete_indexing": [],
+            "ambiguous_records": 0,
+            "deleted_documents": 0,
+            "skipped_concurrent": 0,
+            "failed_count": 0,
+            "failed_deletions": [],
+        },
+    )
+    with caplog.at_level("INFO", logger=admin_routes.__name__):
+        resp = admin_client.post("/api/admin/rag/reconcile", json={"dry_run": True})
+    assert resp.status_code == 200
+    assert "user_id=admin-1" in caplog.text
+    assert "dry_run=True" in caplog.text
+    assert "orphan_candidates=1" in caplog.text
+    assert "deleted_documents=0" in caplog.text
+
+
+def test_reconcile_real_temp_db_and_vector_store(tmp_path) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base, RAGDocument
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'reconcile.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    db = SessionLocal()
+    try:
+        db.add(
+            RAGDocument(
+                document_id="doc-valid",
+                user_id="u1",
+                filename="valid.txt",
+                file_ext=".txt",
+                size_bytes=10,
+                version_id="v1",
+                chunks_indexed=1,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    stored = [
+        {"id": "c1", "user_id": "u1", "document_id": "doc-valid"},
+        {"id": "c2", "user_id": "u1", "document_id": "doc-orphan"},
+    ]
+
+    class _FakeCol:
+        def get(self, include=None, limit=500, offset=0):
+            batch = stored[offset : offset + limit]
+            return {
+                "ids": [x["id"] for x in batch],
+                "metadatas": [{"user_id": x["user_id"], "document_id": x["document_id"]} for x in batch],
+            }
+
+    class _FakeVS:
+        _collections = {"rag_documents": _FakeCol()}
+
+        def delete_by_document(self, *, user_id: str, document_id: str) -> None:
+            stored[:] = [x for x in stored if not (x["user_id"] == user_id and x["document_id"] == document_id)]
+
+    dry = reconcile_rag_documents(session_factory=SessionLocal, vector_store=_FakeVS(), apply=False, min_age_minutes=0)
+    assert [o["document_id"] for o in dry["orphan_vectors"]] == ["doc-orphan"]
+    assert len(stored) == 2
+
+    applied = reconcile_rag_documents(session_factory=SessionLocal, vector_store=_FakeVS(), apply=True, min_age_minutes=0)
+    assert applied["deleted_documents"] == 1
+    assert [x["document_id"] for x in stored] == ["doc-valid"]
+    engine.dispose()
+
+
+def test_reconcile_skips_young_orphan_and_deletes_old_orphan(tmp_path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'reconcile_age.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    now = datetime.now(timezone.utc)
+    stored = [
+        {"id": "c-fresh", "user_id": "u1", "document_id": "doc-fresh", "created_at": (now - timedelta(minutes=1)).isoformat()},
+        {"id": "c-old", "user_id": "u1", "document_id": "doc-old", "created_at": (now - timedelta(minutes=30)).isoformat()},
+    ]
+
+    class _FakeCol:
+        def get(self, include=None, limit=500, offset=0):
+            batch = stored[offset : offset + limit]
+            return {
+                "ids": [x["id"] for x in batch],
+                "metadatas": [
+                    {"user_id": x["user_id"], "document_id": x["document_id"], "created_at": x["created_at"]}
+                    for x in batch
+                ],
+            }
+
+    class _FakeVS:
+        _collections = {"rag_documents": _FakeCol()}
+
+        def delete_by_document(self, *, user_id: str, document_id: str) -> None:
+            stored[:] = [x for x in stored if not (x["user_id"] == user_id and x["document_id"] == document_id)]
+
+    result = reconcile_rag_documents(
+        session_factory=SessionLocal,
+        vector_store=_FakeVS(),
+        apply=True,
+        min_age_minutes=10,
+    )
+    assert result["skipped_young"] == 1
+    assert result["deleted_documents"] == 1
+    assert [x["document_id"] for x in stored] == ["doc-fresh"]
+    engine.dispose()
+
+
+def test_reconcile_skips_unknown_age_orphan(tmp_path) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'reconcile_unknown.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    stored = [{"id": "c-nodate", "user_id": "u1", "document_id": "doc-nodate"}]
+
+    class _FakeCol:
+        def get(self, include=None, limit=500, offset=0):
+            batch = stored[offset : offset + limit]
+            return {
+                "ids": [x["id"] for x in batch],
+                "metadatas": [{"user_id": x["user_id"], "document_id": x["document_id"]} for x in batch],
+            }
+
+    class _FakeVS:
+        _collections = {"rag_documents": _FakeCol()}
+
+        def delete_by_document(self, *, user_id: str, document_id: str) -> None:
+            stored[:] = [x for x in stored if not (x["user_id"] == user_id and x["document_id"] == document_id)]
+
+    result = reconcile_rag_documents(
+        session_factory=SessionLocal,
+        vector_store=_FakeVS(),
+        apply=True,
+        min_age_minutes=10,
+    )
+    assert result["skipped_unknown_age"] == 1
+    assert result["deleted_documents"] == 0
+    assert [x["document_id"] for x in stored] == ["doc-nodate"]
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_ingestion_writes_created_at_metadata() -> None:
+    from datetime import datetime
+    from unittest.mock import AsyncMock, MagicMock
+
+    from backend.app.rag.ingestion import RAGIngestionService
+
+    embeddings = MagicMock()
+    embeddings.embed_texts = AsyncMock(return_value=[[0.1, 0.2]])
+    vs = MagicMock()
+    vs.upsert_records = MagicMock()
+    svc = RAGIngestionService(embedding_client=embeddings, vector_store=vs)
+
+    await svc.ingest_document(b"hello world", filename="a.txt", document_id="d1", user_id="u1")
+    records = vs.upsert_records.call_args.args[1]
+    assert len(records) >= 1
+    ts = records[0].metadata.get("created_at")
+    assert isinstance(ts, str) and datetime.fromisoformat(ts) is not None
+
+
+def test_reconcile_assume_old_before_requires_confirm_and_preserves_fresh(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'reconcile_assume.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    now = datetime.now(timezone.utc)
+    stored = [
+        {"id": "c-nodate", "user_id": "u1", "document_id": "doc-nodate"},
+        {"id": "c-fresh", "user_id": "u1", "document_id": "doc-fresh", "created_at": (now - timedelta(minutes=1)).isoformat()},
+    ]
+
+    class _FakeCol:
+        def get(self, include=None, limit=500, offset=0):
+            batch = stored[offset : offset + limit]
+            return {
+                "ids": [x["id"] for x in batch],
+                "metadatas": [
+                    {k: v for k, v in x.items() if k != "id"} for x in batch
+                ],
+            }
+
+    class _FakeVS:
+        _collections = {"rag_documents": _FakeCol()}
+
+        def delete_by_document(self, *, user_id: str, document_id: str) -> None:
+            stored[:] = [x for x in stored if not (x["user_id"] == user_id and x["document_id"] == document_id)]
+
+    monkeypatch.setattr(
+        admin_routes,
+        "reconcile_rag_documents",
+        lambda *, apply=False, assume_old_before=None: reconcile_rag_documents(
+            session_factory=SessionLocal,
+            vector_store=_FakeVS(),
+            apply=apply,
+            min_age_minutes=10,
+            assume_old_before=assume_old_before,
+        ),
+    )
+
+    cutoff_iso = (now - timedelta(hours=1)).isoformat()
+    r_dry = admin_client.post("/api/admin/rag/reconcile", json={"dry_run": True, "assume_old_before": cutoff_iso})
+    assert r_dry.status_code == 200
+    assert r_dry.json()["unknown_age_candidates"] == 1
+    assert len(stored) == 2
+
+    r_no_confirm = admin_client.post("/api/admin/rag/reconcile", json={"dry_run": False, "assume_old_before": cutoff_iso})
+    assert r_no_confirm.status_code == 400
+
+    r_apply = admin_client.post(
+        "/api/admin/rag/reconcile",
+        json={"dry_run": False, "confirm": True, "assume_old_before": cutoff_iso},
+    )
+    assert r_apply.status_code == 200
+    assert r_apply.json()["deleted_documents"] == 1
+    assert r_apply.json()["skipped_young"] == 1
+    assert [x["document_id"] for x in stored] == ["doc-fresh"]
+    engine.dispose()

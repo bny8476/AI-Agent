@@ -206,6 +206,7 @@ class Settings(BaseSettings):
     rag_max_upload_bytes: int = 5 * 1024 * 1024
     rag_max_documents_per_user: int = 50
     rag_max_total_bytes_per_user: int = 50 * 1024 * 1024
+    rag_reconcile_min_age_minutes: int = 10
 
     # Workspace security settings
     approved_workspace_roots: str = ""
