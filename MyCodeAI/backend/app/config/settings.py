@@ -55,6 +55,13 @@ class Settings(BaseSettings):
             raise ValueError("CHROMA_PORT must be between 1 and 65535.")
         return v
 
+    @field_validator("rag_max_upload_bytes", "rag_max_documents_per_user", "rag_max_total_bytes_per_user")
+    @classmethod
+    def _validate_positive_rag_quota(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("RAG quota settings must be positive integers.")
+        return v
+
     @model_validator(mode="after")
     def _validate_deployment_and_proxy(self) -> "Settings":
         is_prod = self.deployment_mode in {"production_single", "production_multi"} or (
@@ -196,6 +203,9 @@ class Settings(BaseSettings):
     rag_top_k: int = 5
     rag_max_distance: float = 0.72
     rag_max_context_chars: int = 4000
+    rag_max_upload_bytes: int = 5 * 1024 * 1024
+    rag_max_documents_per_user: int = 50
+    rag_max_total_bytes_per_user: int = 50 * 1024 * 1024
 
     # Workspace security settings
     approved_workspace_roots: str = ""

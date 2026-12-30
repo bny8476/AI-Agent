@@ -318,7 +318,7 @@ def test_service_failures_and_metadata_rollback(rag_test_env, monkeypatch):
     rag_test_env["retrieval"]._embeddings = FakeEmbeddingClient()
 
     # 3. SQLite metadata creation failure after indexing -> rollback index & 500
-    monkeypatch.setattr(RAGDocumentRepository, "create", MagicMock(side_effect=RuntimeError("db fail")))
+    monkeypatch.setattr(RAGDocumentRepository, "create_with_quota", MagicMock(side_effect=RuntimeError("db fail")))
     r_db_fail = client.post("/api/rag/documents", files={"file": ("rollback.txt", b"Python rollback", "text/plain")})
     assert r_db_fail.status_code == 500
     assert len(rag_test_env["vector_store"].list_ids("rag_documents", user_id="user-a")) == 1

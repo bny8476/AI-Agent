@@ -12,9 +12,15 @@ from backend.app.api.dependencies import (
     get_rag_retrieval_service,
 )
 from backend.app.auth.dependencies import get_current_user
-from backend.app.database.connection import get_db
-from backend.app.database.models import User
-from backend.app.database.repositories.rag_document_repository import RAGDocumentRepository
+from backend.app.config.settings import get_settings
+from backend.app.database.connection import SessionLocal, get_db
+from backend.app.database.models import RAGDocument, User
+from backend.app.database.repositories.rag_document_repository import (
+    AmbiguousCommitError,
+    ConfirmedRollbackError,
+    QuotaExceededError,
+    RAGDocumentRepository,
+)
 from backend.app.models.rag import (
     CombinedSearchRequest,
     DocumentDeleteResponse,
@@ -118,6 +124,9 @@ async def upload_document(
             detail=f"Unsupported document type: '{ext or 'none'}'.",
         )
 
+    settings = get_settings()
+    max_upload_bytes = settings.rag_max_upload_bytes
+
     chunks_buf: List[bytes] = []
     total_bytes = 0
     while True:
@@ -125,10 +134,10 @@ async def upload_document(
         if not chunk:
             break
         total_bytes += len(chunk)
-        if total_bytes > MAX_UPLOAD_BYTES:
+        if total_bytes > max_upload_bytes:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail="Document exceeds maximum allowed file size (5 MB).",
+                detail=f"Document exceeds maximum allowed file size ({max_upload_bytes} bytes).",
             )
         chunks_buf.append(chunk)
 
@@ -136,6 +145,19 @@ async def upload_document(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded document is empty.",
+        )
+
+    repo = RAGDocumentRepository(db)
+    pre_count, pre_bytes = repo.get_user_usage(current_user.user_id)
+    if pre_count + 1 > settings.rag_max_documents_per_user:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Document quota exceeded (maximum {settings.rag_max_documents_per_user} documents per user).",
+        )
+    if pre_bytes + total_bytes > settings.rag_max_total_bytes_per_user:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Storage quota exceeded (maximum {settings.rag_max_total_bytes_per_user} bytes per user).",
         )
 
     data = b"".join(chunks_buf)
@@ -151,9 +173,8 @@ async def upload_document(
     except IngestionError as exc:
         _raise_for_rag_error(exc, default_detail="Failed to index document.")
 
-    repo = RAGDocumentRepository(db)
     try:
-        repo.create(
+        repo.create_with_quota(
             document_id=document_id,
             user_id=current_user.user_id,
             filename=safe_name,
@@ -161,8 +182,47 @@ async def upload_document(
             size_bytes=total_bytes,
             version_id=result.version_id,
             chunks_indexed=result.chunks_indexed,
+            max_documents=settings.rag_max_documents_per_user,
+            max_total_bytes=settings.rag_max_total_bytes_per_user,
         )
-    except Exception as exc:
+    except QuotaExceededError as exc:
+        logger.warning("Quota exceeded on commit for %s; rolling back index.", document_id)
+        try:
+            ingestion.delete_document(
+                document_id=document_id,
+                user_id=current_user.user_id,
+            )
+        except Exception:
+            logger.exception("Rollback cleanup failed for quota-rejected document %s.", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=exc.detail,
+        ) from exc
+    except AmbiguousCommitError as exc:
+        verified: bool | None = None
+        fresh_db = SessionLocal()
+        try:
+            verified = (
+                fresh_db.query(RAGDocument.document_id)
+                .filter(RAGDocument.document_id == document_id)
+                .first()
+                is not None
+            )
+        except Exception:
+            verified = None
+        finally:
+            fresh_db.close()
+
+        logger.warning(
+            "Ambiguous commit outcome for document_id=%s (fresh_db_exists=%s); preserving vectors.",
+            document_id,
+            verified,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to confirm document metadata persistence.",
+        ) from exc
+    except (ConfirmedRollbackError, Exception) as exc:
         logger.exception("Failed to save document metadata for %s; rolling back index.", document_id)
         try:
             ingestion.delete_document(
