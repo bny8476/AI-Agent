@@ -89,6 +89,9 @@ export function SettingsPage({
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
   const [isSavingPassword, setIsSavingPassword] = useState(false);
@@ -246,7 +249,6 @@ export function SettingsPage({
     { id: "api", label: t("settings.tab.api"), icon: <KeyRound size={16} /> },
     { id: "billing", label: t("settings.tab.billing"), icon: <CreditCard size={16} /> },
   ];
-  const [streaming, setStreaming] = useState(() => readBoolPref("myai-streaming", true));
   const [followUpsState, setFollowUpsState] = useState(() =>
     readBoolPref("myai-follow-ups", true)
   );
@@ -758,43 +760,85 @@ export function SettingsPage({
                   <label htmlFor="settings-current-password" className="settings-row-title" style={{ display: "block", marginBottom: "0.25rem" }}>
                     {t("settings.security.currentPassword")}
                   </label>
-                  <input
-                    id="settings-current-password"
-                    type="password"
-                    autoComplete="current-password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="settings-input"
-                    style={{ width: "100%" }}
-                  />
+                  <div style={{ position: "relative" }}>
+                    <input
+                      id="settings-current-password"
+                      type={showCurrentPassword ? "text" : "password"}
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      className="settings-input"
+                      style={{ width: "100%", paddingRight: "2.25rem" }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showCurrentPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowCurrentPassword((v) => !v)}
+                      style={{ position: "absolute", right: "0.6rem", top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: "inherit", opacity: 0.7, cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}
+                    >
+                      {showCurrentPassword ? (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                      ) : (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label htmlFor="settings-new-password" className="settings-row-title" style={{ display: "block", marginBottom: "0.25rem" }}>
                     {t("settings.security.newPassword")}
                   </label>
-                  <input
-                    id="settings-new-password"
-                    type="password"
-                    autoComplete="new-password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="settings-input"
-                    style={{ width: "100%" }}
-                  />
+                  <div style={{ position: "relative" }}>
+                    <input
+                      id="settings-new-password"
+                      type={showNewPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="settings-input"
+                      style={{ width: "100%", paddingRight: "2.25rem" }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showNewPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowNewPassword((v) => !v)}
+                      style={{ position: "absolute", right: "0.6rem", top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: "inherit", opacity: 0.7, cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}
+                    >
+                      {showNewPassword ? (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                      ) : (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label htmlFor="settings-confirm-password" className="settings-row-title" style={{ display: "block", marginBottom: "0.25rem" }}>
                     {t("settings.security.confirmNewPassword")}
                   </label>
-                  <input
-                    id="settings-confirm-password"
-                    type="password"
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="settings-input"
-                    style={{ width: "100%" }}
-                  />
+                  <div style={{ position: "relative" }}>
+                    <input
+                      id="settings-confirm-password"
+                      type={showConfirmPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="settings-input"
+                      style={{ width: "100%", paddingRight: "2.25rem" }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showConfirmPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      style={{ position: "absolute", right: "0.6rem", top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: "inherit", opacity: 0.7, cursor: "pointer", padding: 0, display: "flex", alignItems: "center" }}
+                    >
+                      {showConfirmPassword ? (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                      ) : (
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      )}
+                    </button>
+                  </div>
                 </div>
                 {passwordError && (
                   <div role="alert" className="text-xs text-red-400">
@@ -1221,23 +1265,6 @@ export function SettingsPage({
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div className="settings-row">
-              <div>
-                <div className="settings-row-title">Streaming Responses</div>
-                <div className="settings-row-sub">
-                  Show AI responses as they generate, word by word.
-                </div>
-              </div>
-              <LiquidToggle
-                ariaLabel={t("settings.streaming.label")}
-                checked={streaming}
-                onChange={(next) => {
-                  setStreaming(next);
-                  writeBoolPref("myai-streaming", next);
-                }}
-              />
             </div>
 
             <div className="settings-row">

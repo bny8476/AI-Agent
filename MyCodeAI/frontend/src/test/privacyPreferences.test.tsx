@@ -130,7 +130,6 @@ describe("Step 3.6.4.1 Settings accessibility", () => {
     render(<SettingsPage userName="Alice" onClose={vi.fn()} />);
 
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
-    expect(screen.getByRole("switch", { name: "Streaming Responses" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Auto-suggest Follow-ups" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Show Source Citations" })).toBeTruthy();
     expect(screen.queryByRole("switch", { name: "Liquid toggle" })).toBeNull();

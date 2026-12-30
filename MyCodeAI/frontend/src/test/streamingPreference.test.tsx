@@ -1,7 +1,5 @@
-import { act, render, renderHook, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SettingsPage } from "../components/Settings/SettingsPage";
 import { isStreamingEnabled, useChatTurn } from "../hooks/useChatTurn";
 import * as api from "../services/api";
 
@@ -14,27 +12,17 @@ describe("Streaming Responses preference & runtime integration", () => {
     vi.restoreAllMocks();
   });
 
-  it("defaults to true, falls back on invalid values, and persists toggle changes", async () => {
-    const user = userEvent.setup();
+  it("defaults to true, falls back on invalid values, and respects explicit localStorage values", () => {
     expect(isStreamingEnabled()).toBe(true);
 
     localStorage.setItem("myai-streaming", "invalid");
     expect(isStreamingEnabled()).toBe(true);
 
-    const { unmount } = render(<SettingsPage userName="Alice" onClose={vi.fn()} />);
-    const toggle = screen.getByRole("switch", { name: "Streaming Responses" });
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    localStorage.setItem("myai-streaming", "true");
+    expect(isStreamingEnabled()).toBe(true);
 
-    await user.click(toggle);
-    expect(localStorage.getItem("myai-streaming")).toBe("false");
+    localStorage.setItem("myai-streaming", "false");
     expect(isStreamingEnabled()).toBe(false);
-
-    unmount();
-
-    render(<SettingsPage userName="Alice" onClose={vi.fn()} />);
-    expect(
-      screen.getByRole("switch", { name: "Streaming Responses" }).getAttribute("aria-checked")
-    ).toBe("false");
   });
 
   it("calls sendChatMessage with AbortSignal and preserves metadata when streaming is disabled", async () => {

@@ -627,3 +627,21 @@
 :root[data-theme="dark"] .settings-group-label {
   color: #f9fafb;
 }
+
+.settings-input {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.45));
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+  color: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.settings-input:focus {
+  border-color: var(--accent, rgba(128, 128, 128, 0.85));
+  background: var(--surface, rgba(128, 128, 128, 0.14));
+}
