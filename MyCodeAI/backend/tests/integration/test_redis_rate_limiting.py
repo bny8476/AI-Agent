@@ -9,6 +9,7 @@ import threading
 import types
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -622,13 +623,141 @@ def test_change_password_redis_outage_fail_closed_503(
     assert _snapshot_user() == (orig_hash, orig_tv)
 
 
+_LOCAL_REDIS_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _validate_test_redis_url(url: str, allow_remote: str | None = None) -> str:
+    """Validate that TEST_REDIS_URL is a safe local/disposable Redis target.
+
+    Never includes the URL, username, password, query, or fragment in error messages.
+    """
+    cleaned = url.strip()
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError as exc:
+        raise ValueError("TEST_REDIS_URL is malformed.") from exc
+
+    if parsed.scheme not in {"redis", "rediss"}:
+        raise ValueError("TEST_REDIS_URL must use the redis:// or rediss:// scheme.")
+
+    if parsed.query:
+        raise ValueError("TEST_REDIS_URL must not include query parameters.")
+
+    if parsed.fragment:
+        raise ValueError("TEST_REDIS_URL must not include fragments.")
+
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise ValueError("TEST_REDIS_URL must include a valid hostname.")
+
+    if not hostname.isascii() or any(ch.isspace() for ch in hostname):
+        raise ValueError("TEST_REDIS_URL hostname must be a valid ASCII host.")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("TEST_REDIS_URL must include a valid port between 1 and 65535.") from exc
+
+    if port is None or not (1 <= port <= 65535):
+        raise ValueError("TEST_REDIS_URL must include a valid port between 1 and 65535.")
+
+    if hostname in _LOCAL_REDIS_HOSTS:
+        return cleaned
+
+    if allow_remote is None:
+        raise ValueError(
+            f"Remote TEST_REDIS_URL host '{hostname}' is rejected by default. "
+            "Set TEST_REDIS_ALLOW_REMOTE=1 to explicitly allow a remote disposable Redis."
+        )
+    if allow_remote != "1":
+        raise ValueError(
+            f"Invalid TEST_REDIS_ALLOW_REMOTE value for remote host '{hostname}'. "
+            "Must be exactly '1'."
+        )
+    return cleaned
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://localhost:6379/0",
+        "redis://LOCALHOST:6379/0",
+        "redis://localhost:1/0",
+        "redis://localhost:65535/0",
+        "redis://127.0.0.1:6379/0",
+        "redis://[::1]:6379/0",
+        "rediss://localhost:6380/0",
+    ],
+)
+def test_validate_test_redis_url_local_targets(url: str) -> None:
+    assert _validate_test_redis_url(url) == url
+
+
+@pytest.mark.parametrize(
+    ("url", "match"),
+    [
+        ("redis://:6379/0", "valid hostname"),
+        ("redis://localhost/0", "valid port"),
+        ("redis://localhost:0/0", "valid port"),
+        ("redis://localhost:65536/0", "valid port"),
+        ("redis://localhost:abc/0", "valid port"),
+        ("redis://localhost:/0", "valid port"),
+        ("http://localhost:6379/0", "redis:// or rediss://"),
+        ("redis://[::1", "malformed"),
+        ("redis://::1:6379/0", "malformed|valid port|valid hostname"),
+        ("redis://localhost:6379/0?ssl=true", "query parameters"),
+        ("redis://localhost:6379/0#frag", "fragments"),
+        ("redis://loc\u0430lhost:6379/0", "ASCII host"),
+        ("redis://localhost.:6379/0", "TEST_REDIS_ALLOW_REMOTE=1"),
+        ("redis://localhost.evil.example:6379/0", "TEST_REDIS_ALLOW_REMOTE=1"),
+        ("redis://redis.example.com:6379/0", "TEST_REDIS_ALLOW_REMOTE=1"),
+    ],
+)
+def test_validate_test_redis_url_rejects_invalid_and_remote_by_default(
+    url: str, match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        _validate_test_redis_url(url)
+
+
+@pytest.mark.parametrize("bad_opt_in", ["true", "yes", "TRUE", "01", " 1 ", ""])
+def test_validate_test_redis_url_rejects_non_exact_remote_opt_in(bad_opt_in: str) -> None:
+    with pytest.raises(ValueError, match="Must be exactly '1'"):
+        _validate_test_redis_url("redis://redis.example.com:6379/0", allow_remote=bad_opt_in)
+
+
+def test_validate_test_redis_url_remote_opt_in_and_no_credential_leak() -> None:
+    remote_url = "rediss://secretuser:supersecretpass@redis.example.com:6380/0"
+    assert _validate_test_redis_url(remote_url, allow_remote="1") == remote_url
+
+    sensitive_cases = [
+        remote_url,
+        "redis://secretuser:supersecretpass@localhost:99999/0",
+        "redis://secretuser:supersecretpass@localhost:6379/0?token=secretquery",
+        "redis://secretuser:supersecretpass@localhost:6379/0#secretfrag",
+    ]
+    for bad_url in sensitive_cases:
+        with pytest.raises(ValueError) as exc_info:
+            _validate_test_redis_url(bad_url)
+        msg = str(exc_info.value)
+        assert "secretuser" not in msg
+        assert "supersecretpass" not in msg
+        assert "secretquery" not in msg
+        assert "secretfrag" not in msg
+        assert bad_url not in msg
+
+
 @pytest.mark.skipif(not os.getenv("TEST_REDIS_URL"), reason="TEST_REDIS_URL not set")
 @pytest.mark.asyncio
 async def test_live_redis_rate_limiter_and_independent_keys() -> None:
+    safe_url = _validate_test_redis_url(
+        os.environ["TEST_REDIS_URL"],
+        os.getenv("TEST_REDIS_ALLOW_REMOTE"),
+    )
     import redis.asyncio as aioredis
 
     client = aioredis.from_url(
-        os.environ["TEST_REDIS_URL"],
+        safe_url,
         encoding="utf-8",
         decode_responses=True,
         socket_connect_timeout=2.0,
@@ -663,10 +792,14 @@ async def test_live_redis_rate_limiter_and_independent_keys() -> None:
 @pytest.mark.skipif(not os.getenv("TEST_REDIS_URL"), reason="TEST_REDIS_URL not set")
 @pytest.mark.asyncio
 async def test_live_redis_ttl_expiration() -> None:
+    safe_url = _validate_test_redis_url(
+        os.environ["TEST_REDIS_URL"],
+        os.getenv("TEST_REDIS_ALLOW_REMOTE"),
+    )
     import redis.asyncio as aioredis
 
     client = aioredis.from_url(
-        os.environ["TEST_REDIS_URL"],
+        safe_url,
         encoding="utf-8",
         decode_responses=True,
         socket_connect_timeout=2.0,
