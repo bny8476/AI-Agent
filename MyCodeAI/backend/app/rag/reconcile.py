@@ -100,6 +100,8 @@ def reconcile_rag_documents(
 
     deleted_documents = 0
     skipped_concurrent = 0
+    failed_deletions: list[str] = []
+    failed_count = 0
     if apply and orphan_vectors:
         for item in orphan_vectors:
             uid = item["user_id"]
@@ -111,13 +113,23 @@ def reconcile_rag_documents(
                     .filter(RAGDocument.document_id == doc_id)
                     .first()
                 )
+            except Exception:
+                failed_count += 1
+                if len(failed_deletions) < 50:
+                    failed_deletions.append(doc_id)
+                continue
             finally:
                 check_db.close()
             if exists is not None:
                 skipped_concurrent += 1
                 continue
-            vs.delete_by_document(user_id=uid, document_id=doc_id)
-            deleted_documents += 1
+            try:
+                vs.delete_by_document(user_id=uid, document_id=doc_id)
+                deleted_documents += 1
+            except Exception:
+                failed_count += 1
+                if len(failed_deletions) < 50:
+                    failed_deletions.append(doc_id)
 
     return {
         "dry_run": not apply,
@@ -129,6 +141,8 @@ def reconcile_rag_documents(
         "ambiguous_records": ambiguous_count,
         "deleted_documents": deleted_documents,
         "skipped_concurrent": skipped_concurrent,
+        "failed_count": failed_count,
+        "failed_deletions": failed_deletions,
     }
 
 

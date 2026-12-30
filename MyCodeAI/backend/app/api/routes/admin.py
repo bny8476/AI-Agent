@@ -1,3 +1,4 @@
+import threading
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -8,8 +9,10 @@ from sqlalchemy.orm import Session
 from backend.app.auth.dependencies import require_admin
 from backend.app.database.connection import get_db
 from backend.app.database.models import User
+from backend.app.rag.reconcile import reconcile_rag_documents
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+_reconcile_lock = threading.Lock()
 
 
 class AdminUserSummary(BaseModel):
@@ -21,6 +24,65 @@ class AdminUserSummary(BaseModel):
 
 class UserStatusUpdateRequest(BaseModel):
     is_active: bool
+
+
+class RAGReconcileRequest(BaseModel):
+    dry_run: bool = True
+
+
+class RAGReconcileResponse(BaseModel):
+    dry_run: bool
+    status: str
+    db_documents: int
+    scanned_chunks: int
+    orphan_candidates: int
+    missing_vectors_count: int
+    incomplete_indexing_count: int
+    ambiguous_records: int
+    deleted_documents: int
+    skipped_concurrent: int
+    failed_count: int
+    failed_deletions: List[str]
+
+
+@router.post("/rag/reconcile", response_model=RAGReconcileResponse)
+def reconcile_rag_endpoint(
+    payload: RAGReconcileRequest | None = None,
+    _admin: User = Depends(require_admin),
+) -> RAGReconcileResponse:
+    """Manually trigger RAG reconciliation (process-local single-flight lock)."""
+    dry_run = True if payload is None else payload.dry_run
+    if not _reconcile_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="RAG reconciliation is already in progress.",
+        )
+    try:
+        report = reconcile_rag_documents(apply=not dry_run)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="RAG reconciliation failed due to database or vector store unavailability.",
+        ) from exc
+    finally:
+        _reconcile_lock.release()
+
+    failed_count = int(report.get("failed_count", 0))
+    result_status = "completed_with_errors" if failed_count > 0 else "completed"
+    return RAGReconcileResponse(
+        dry_run=bool(report["dry_run"]),
+        status=result_status,
+        db_documents=int(report["db_documents"]),
+        scanned_chunks=int(report["scanned_chunks"]),
+        orphan_candidates=len(report["orphan_vectors"]),
+        missing_vectors_count=len(report["missing_vectors"]),
+        incomplete_indexing_count=len(report["incomplete_indexing"]),
+        ambiguous_records=int(report["ambiguous_records"]),
+        deleted_documents=int(report["deleted_documents"]),
+        skipped_concurrent=int(report["skipped_concurrent"]),
+        failed_count=failed_count,
+        failed_deletions=list(report.get("failed_deletions", [])),
+    )
 
 
 @router.get("/users", response_model=List[AdminUserSummary])
