@@ -119,6 +119,7 @@ def rag_test_env(tmp_path: Path):
         top_k=3,
         max_distance=0.65,
         max_context_chars=1200,
+        session_factory=TestingSessionLocal,
     )
 
     def override_get_db():
@@ -356,3 +357,40 @@ def test_deletion_count_isolation_and_empty_document(rag_test_env):
     assert expected_code_chunks >= 1
     assert ingestion.delete_project(user_id="user-a", project_id=proj_a.project_id) == expected_code_chunks
     assert ingestion.delete_project(user_id="user-a", project_id=proj_a.project_id) == 0
+
+
+def test_retrieval_never_returns_silent_empty_200_on_store_or_metadata_failure(rag_test_env):
+    """VectorStoreError or committed-document metadata failure must return 503, never silent 200."""
+    from backend.app.rag.vector_store import VectorStoreError
+
+    client: TestClient = rag_test_env["client"]
+    seed = client.post("/api/rag/documents", files={"file": ("seed2.txt", b"Python seed2", "text/plain")})
+    assert seed.status_code == 201
+
+    # 1. Vector store query_similar raises VectorStoreError -> 503
+    orig_query = rag_test_env["vector_store"].query_similar
+    rag_test_env["vector_store"].query_similar = MagicMock(side_effect=VectorStoreError("chroma down"))
+    try:
+        r_vs = client.post("/api/rag/documents/search", json={"query": "Python"})
+        assert r_vs.status_code == 503
+        body_vs = r_vs.json()
+        assert body_vs.get("detail")
+        for leak in ("Traceback", "chroma down", "VectorStoreError", "RetrievalError", "\\", "/"):
+            assert leak not in body_vs["detail"]
+    finally:
+        rag_test_env["vector_store"].query_similar = orig_query
+
+    # 2. Committed-document metadata lookup raises -> 503
+    from backend.app.rag.retrieval import RetrievalError
+
+    orig_lookup = rag_test_env["retrieval"]._get_committed_document_versions
+    rag_test_env["retrieval"]._get_committed_document_versions = MagicMock(side_effect=RetrievalError("db down"))
+    try:
+        r_meta = client.post("/api/rag/documents/search", json={"query": "Python"})
+        assert r_meta.status_code == 503
+        body_meta = r_meta.json()
+        assert body_meta.get("detail")
+        for leak in ("Traceback", "db down", "RetrievalError", "\\", "/"):
+            assert leak not in body_meta["detail"]
+    finally:
+        rag_test_env["retrieval"]._get_committed_document_versions = orig_lookup

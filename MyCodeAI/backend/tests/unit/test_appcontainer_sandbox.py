@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import sys
 from unittest.mock import MagicMock
 
 import pytest
 
 from backend.app.terminal.sandbox import (
-    ERROR_ALREADY_EXISTS_HRESULT,
     EXTENDED_STARTUPINFO_PRESENT,
-    SandboxedProcess,
     SandboxError,
     WindowsAppContainerSandboxRunner,
 )
@@ -258,7 +258,6 @@ def test_real_windows_appcontainer_loopback_network_denied(tmp_path) -> None:
     reason="Real Windows handle-inheritance test requires Windows",
 )
 def test_real_windows_appcontainer_handle_list_blocks_unrelated_inheritable_handle(tmp_path) -> None:
-    import ctypes
     import os
     import subprocess
     from ctypes import wintypes
@@ -304,3 +303,145 @@ def test_real_windows_appcontainer_handle_list_blocks_unrelated_inheritable_hand
             sp.cleanup()
     finally:
         k32.CloseHandle(evt_h)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only real AppContainer test")
+def test_real_appcontainer_python_print_one(tmp_path):
+    """Run python -c 'print(1)' inside a real Windows AppContainer and verify cleanup."""
+    from backend.app.terminal.sandbox import WindowsAppContainerSandboxRunner
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    state_file = tmp_path / "ac_state.json"
+
+    runner = WindowsAppContainerSandboxRunner(state_file=state_file)
+    sandboxed = runner.spawn(
+        [sys.executable, "-c", "print(1)"],
+        {"cwd": str(ws)},
+    )
+    try:
+        rc = sandboxed.proc.wait(timeout=15)
+        out = sandboxed.proc.stdout.read().strip()
+        err = sandboxed.proc.stderr.read().strip()
+        assert rc == 0, f"Expected rc=0, got {rc}; stderr={err!r}"
+        assert out == "1"
+    finally:
+        sandboxed.cleanup()
+
+    assert state_file.exists()
+    assert state_file.read_text(encoding="utf-8").strip() == "[]"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only AppContainer crash sweep test")
+def test_appcontainer_simulated_crash_startup_sweep_removes_aces(tmp_path):
+    """Simulate a crash leaving ACEs + state file, then verify startup sweep removes them."""
+    from backend.app.terminal.appcontainer_acl import WorkspaceACLGrant, _get_acl_advapi32
+    from backend.app.terminal.sandbox import (
+        WindowsAppContainerSandboxRunner,
+        _record_appcontainer_state,
+        _sid_to_string,
+        sweep_stale_appcontainer_state,
+    )
+
+    ws = tmp_path / "ws_crash"
+    ws.mkdir()
+    state_file = tmp_path / "crash_state.json"
+
+    runner = WindowsAppContainerSandboxRunner(state_file=state_file)
+    runner._profile_name = "MyCodeAI.TestCrashSweep.1"
+    sid, created = runner._get_or_create_appcontainer_sid()
+    try:
+        grant = WorkspaceACLGrant(workspace_path=str(ws), sid_ptr=int(sid.value))
+        grant.apply()
+        _record_appcontainer_state(
+            state_file,
+            profile_name=runner._profile_name,
+            sid_str=_sid_to_string(int(sid.value)),
+            created_by_session=created,
+            workspace_path=str(ws),
+            runtime_dirs=[],
+        )
+    finally:
+        _get_acl_advapi32().FreeSid(sid)
+
+    # Simulate startup sweep on next runner init / explicit sweep
+    swept = sweep_stale_appcontainer_state(state_file)
+    assert swept == 1
+    assert state_file.read_text(encoding="utf-8").strip() == "[]"
+
+
+def test_tampered_appcontainer_state_file_is_ignored(tmp_path):
+    """Tampered state entries (unrelated runtime path or non-app profile) must not be acted on."""
+    import json
+
+    from backend.app.terminal.sandbox import (
+        _load_appcontainer_state,
+        sweep_stale_appcontainer_state,
+    )
+
+    state_file = tmp_path / "tampered_state.json"
+    tampered = [
+        {
+            "profile_name": "Evil.Profile.1",
+            "created_by_session": True,
+            "workspace_path": str(tmp_path),
+            "runtime_dirs": [],
+        },
+        {
+            "profile_name": "MyCodeAI.Tampered.2",
+            "created_by_session": True,
+            "workspace_path": str(tmp_path),
+            "runtime_dirs": [r"C:\Windows\System32"],
+        },
+    ]
+    state_file.write_text(json.dumps(tampered), encoding="utf-8")
+
+    assert _load_appcontainer_state(state_file) == []
+    assert sweep_stale_appcontainer_state(state_file) == 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only state file DACL test")
+def test_state_file_has_owner_only_dacl_on_windows(tmp_path):
+    """Verify state file is created with an explicit owner-only DACL on Windows."""
+    import subprocess
+
+    from backend.app.terminal.sandbox import _save_appcontainer_state
+
+    sandbox_dir = tmp_path / "sandbox"
+    state_file = sandbox_dir / "owner_only_state.json"
+    _save_appcontainer_state(state_file, [])
+    icacls_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+    for target in (sandbox_dir, state_file):
+        res = subprocess.run([icacls_exe, str(target)], capture_output=True, text=True, check=True)
+        out = res.stdout
+        user = os.getenv("USERNAME") or os.getlogin()
+        assert f"{user}:" in out
+        assert "NT AUTHORITY\\SYSTEM:" in out
+        assert "BUILTIN\\Administrators:" in out
+        assert "Everyone" not in out
+        assert "BUILTIN\\Users" not in out
+
+
+def test_prefix_matching_unknown_profile_is_ignored(tmp_path):
+    """A prefix-matching but unknown/unrecorded profile must be ignored on load."""
+    import json
+
+    from backend.app.terminal.sandbox import (
+        _get_or_create_installation_id,
+        _load_appcontainer_state,
+    )
+
+    state_file = tmp_path / "prefix_state.json"
+    install_id = _get_or_create_installation_id(state_file)
+    fake_entry = [
+        {
+            "installation_id": install_id,
+            "profile_name": "MyCodeAI.UnknownProfile.999999",
+            "sid_str": "S-1-15-2-1-2-3-4-5-6-7",
+            "created_by_session": True,
+            "workspace_path": str(tmp_path),
+            "runtime_dirs": [],
+        }
+    ]
+    state_file.write_text(json.dumps(fake_entry), encoding="utf-8")
+    assert _load_appcontainer_state(state_file) == []

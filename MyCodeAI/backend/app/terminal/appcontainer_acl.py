@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import re
 import uuid
@@ -10,6 +11,8 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # Windows File & Security Constants
 SE_FILE_OBJECT = 1
@@ -335,13 +338,18 @@ class WorkspaceACLGrant:
             if rc3 != 0:
                 raise WorkspaceACLError(f"SetNamedSecurityInfoW failed (winerr={rc3}).")
             self.applied = True
+            logger.debug(
+                "Granted workspace ACLs: path=%s sid=%s masks=%s",
+                self.workspace_path,
+                self.sid_ptr,
+                [(hex(m), hex(i)) for m, i in self._added_masks],
+            )
         finally:
             if new_dacl.value:
                 k32.LocalFree(new_dacl)
             if sd_ptr.value:
                 k32.LocalFree(sd_ptr)
             k32.CloseHandle(wintypes.HANDLE(handle))
-
     def revoke(self) -> None:
         if not self.applied or self.revoked or os.name != "nt":
             return
@@ -391,6 +399,166 @@ class WorkspaceACLGrant:
             if rc3 != 0:
                 raise WorkspaceACLError(f"SetNamedSecurityInfoW during revoke failed (winerr={rc3}).")
             self.revoked = True
+            logger.debug(
+                "Revoked workspace ACLs: path=%s sid=%s",
+                self.workspace_path,
+                self.sid_ptr,
+            )
+        finally:
+            if new_dacl.value:
+                k32.LocalFree(new_dacl)
+            if sd_ptr.value:
+                k32.LocalFree(sd_ptr)
+            k32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def get_interpreter_runtime_dirs(executable: Optional[str] = None) -> list[str]:
+    """Return deduplicated existing directories needed for the Python interpreter."""
+    import sys
+
+    candidates: list[str] = []
+    exe = executable or sys.executable
+    if exe:
+        exe_dir = os.path.dirname(os.path.abspath(exe))
+        candidates.append(exe_dir)
+    for prefix in (sys.base_prefix, sys.prefix):
+        if prefix:
+            candidates.append(os.path.abspath(prefix))
+    seen: set[str] = set()
+    result: list[str] = []
+    for cand in candidates:
+        norm = os.path.normcase(os.path.normpath(cand))
+        if norm not in seen and os.path.isdir(cand):
+            seen.add(norm)
+            result.append(cand)
+    return result
+
+
+@dataclass
+class RuntimeRXGrant:
+    """Grants and revokes read-and-execute-only ACLs on an interpreter runtime folder."""
+
+    runtime_dir: str
+    sid_ptr: int
+    applied: bool = False
+    revoked: bool = False
+
+    def apply(self) -> None:
+        if os.name != "nt":
+            raise WorkspaceACLError("Runtime ACLs require Windows.")
+        k32 = _get_acl_kernel32()
+        adv = _get_acl_advapi32()
+        handle, _final_path = validate_workspace_handle(self.runtime_dir)
+        sd_ptr = wintypes.LPVOID()
+        old_dacl = wintypes.LPVOID()
+        new_dacl = wintypes.LPVOID()
+        try:
+            rc = adv.GetSecurityInfo(
+                wintypes.HANDLE(handle),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                ctypes.byref(old_dacl),
+                None,
+                ctypes.byref(sd_ptr),
+            )
+            if rc != 0:
+                raise WorkspaceACLError(f"GetSecurityInfo failed for runtime dir (winerr={rc}).")
+
+            entry = _EXPLICIT_ACCESS_W()
+            entry.grfAccessPermissions = RUNTIME_RX_MASK
+            entry.grfAccessMode = GRANT_ACCESS
+            entry.grfInheritance = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+            entry.Trustee.pMultipleTrustee = None
+            entry.Trustee.MultipleTrusteeOperation = 0
+            entry.Trustee.TrusteeForm = TRUSTEE_IS_SID
+            entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
+            entry.Trustee.ptstrName = self.sid_ptr
+
+            rc2 = adv.SetEntriesInAclW(1, ctypes.byref(entry), old_dacl, ctypes.byref(new_dacl))
+            if rc2 != 0:
+                raise WorkspaceACLError(f"SetEntriesInAclW failed for runtime dir (winerr={rc2}).")
+
+            rc3 = adv.SetNamedSecurityInfoW(
+                self.runtime_dir,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                new_dacl,
+                None,
+            )
+            if rc3 != 0:
+                raise WorkspaceACLError(f"SetNamedSecurityInfoW failed for runtime dir (winerr={rc3}).")
+            self.applied = True
+            logger.debug(
+                "Granted runtime RX ACL: path=%s sid=%s mask=%s",
+                self.runtime_dir,
+                self.sid_ptr,
+                hex(RUNTIME_RX_MASK),
+            )
+        finally:
+            if new_dacl.value:
+                k32.LocalFree(new_dacl)
+            if sd_ptr.value:
+                k32.LocalFree(sd_ptr)
+            k32.CloseHandle(wintypes.HANDLE(handle))
+
+    def revoke(self) -> None:
+        if not self.applied or self.revoked or os.name != "nt":
+            return
+        k32 = _get_acl_kernel32()
+        adv = _get_acl_advapi32()
+        handle, _final_path = validate_workspace_handle(self.runtime_dir)
+        sd_ptr = wintypes.LPVOID()
+        old_dacl = wintypes.LPVOID()
+        new_dacl = wintypes.LPVOID()
+        try:
+            rc = adv.GetSecurityInfo(
+                wintypes.HANDLE(handle),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                ctypes.byref(old_dacl),
+                None,
+                ctypes.byref(sd_ptr),
+            )
+            if rc != 0:
+                raise WorkspaceACLError(f"GetSecurityInfo during runtime revoke failed (winerr={rc}).")
+
+            entry = _EXPLICIT_ACCESS_W()
+            entry.grfAccessPermissions = 0
+            entry.grfAccessMode = REVOKE_ACCESS
+            entry.grfInheritance = 0
+            entry.Trustee.pMultipleTrustee = None
+            entry.Trustee.MultipleTrusteeOperation = 0
+            entry.Trustee.TrusteeForm = TRUSTEE_IS_SID
+            entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
+            entry.Trustee.ptstrName = self.sid_ptr
+
+            rc2 = adv.SetEntriesInAclW(1, ctypes.byref(entry), old_dacl, ctypes.byref(new_dacl))
+            if rc2 != 0:
+                raise WorkspaceACLError(f"SetEntriesInAclW during runtime revoke failed (winerr={rc2}).")
+
+            rc3 = adv.SetNamedSecurityInfoW(
+                self.runtime_dir,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                new_dacl,
+                None,
+            )
+            if rc3 != 0:
+                raise WorkspaceACLError(f"SetNamedSecurityInfoW during runtime revoke failed (winerr={rc3}).")
+            self.revoked = True
+            logger.debug(
+                "Revoked runtime RX ACL: path=%s sid=%s",
+                self.runtime_dir,
+                self.sid_ptr,
+            )
         finally:
             if new_dacl.value:
                 k32.LocalFree(new_dacl)

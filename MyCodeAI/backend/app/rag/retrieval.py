@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
-from backend.app.database.connection import SessionLocal
+import backend.app.database.connection as db_conn
 from backend.app.database.models import RAGDocument
 from backend.app.rag.chunking import _is_import_only_chunk
 from backend.app.rag.embeddings import EmbeddingClient, EmbeddingError
@@ -159,12 +159,13 @@ class RAGRetrievalService:
         self._top_k = top_k
         self._max_distance = max_distance
         self._max_context_chars = max_context_chars
-        self._session_factory = session_factory if session_factory is not None else SessionLocal
+        self._session_factory = session_factory
 
     def _get_committed_document_versions(
         self, user_id: str, *, document_id: Optional[str] = None
     ) -> Dict[str, Optional[str]]:
-        db = self._session_factory()
+        factory = self._session_factory if self._session_factory is not None else db_conn.SessionLocal
+        db = factory()
         try:
             query = db.query(RAGDocument.document_id, RAGDocument.version_id).filter(
                 RAGDocument.user_id == user_id

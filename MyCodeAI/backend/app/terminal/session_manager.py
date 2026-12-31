@@ -98,7 +98,17 @@ class TerminalSessionManager:
         self._workspaces: Dict[str, tuple[str, str, float]] = {}
         self._manager_lock = threading.RLock()
         self._audit_service = audit_service or SecurityAuditService()
-        self._sandbox_runner: SandboxRunner = sandbox_runner or WindowsJobObjectSandboxRunner()
+        self._sandbox_runner: SandboxRunner = sandbox_runner or self._default_sandbox_runner()
+
+    @staticmethod
+    def _default_sandbox_runner() -> SandboxRunner:
+        """Select the default SandboxRunner from TERMINAL_SANDBOX (default: jobobject)."""
+        from backend.app.terminal.sandbox import WindowsAppContainerSandboxRunner
+
+        mode = os.getenv("TERMINAL_SANDBOX", "jobobject").strip().lower()
+        if mode == "appcontainer":
+            return WindowsAppContainerSandboxRunner()
+        return WindowsJobObjectSandboxRunner()
 
     def _cancel_timer(self, sess: TerminalSession) -> None:
         if sess._timer is not None:

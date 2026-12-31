@@ -444,6 +444,8 @@ class ToolExecutor:
             else:
                 try:
                     raw_result = await spec.handler(tool_input)
+                except HTTPException:
+                    raise
                 except Exception:
                     self._record_audit_safe(
                         event_type="tool.failed",

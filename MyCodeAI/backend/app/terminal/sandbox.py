@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import os
 import subprocess
@@ -12,9 +13,11 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
 from backend.app.terminal.appcontainer_acl import (
+    RuntimeRXGrant,
     WorkspaceACLError,
     WorkspaceACLGrant,
     generate_session_profile_name,
+    get_interpreter_runtime_dirs,
     validate_workspace_contents,
 )
 
@@ -416,6 +419,261 @@ def _get_procthread_kernel32():
     return k32
 
 
+_APPCONTAINER_STATE_FILE = Path(__file__).resolve().parents[3] / "data" / "sandbox" / "appcontainer_state.json"
+
+
+def _get_current_user_sid() -> str:
+    """Return the current process token user SID string (e.g. S-1-5-21-...)."""
+    if os.name != "nt":
+        return ""
+    k32 = _get_procthread_kernel32()
+    adv = _get_advapi32()
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    adv.OpenProcessToken.restype = wintypes.BOOL
+    adv.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    adv.GetTokenInformation.restype = wintypes.BOOL
+
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return ""
+    try:
+        needed = wintypes.DWORD(0)
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))  # TokenUser = 1
+        if not needed.value:
+            return ""
+        buf = (ctypes.c_ubyte * needed.value)()
+        if not adv.GetTokenInformation(token, 1, buf, needed.value, ctypes.byref(needed)):
+            return ""
+        sid_ptr = ctypes.cast(buf, ctypes.POINTER(wintypes.LPVOID)).contents.value
+        return _sid_to_string(int(sid_ptr)) if sid_ptr else ""
+    finally:
+        k32.CloseHandle(token)
+
+
+def _set_owner_only_dacl(path: Path) -> None:
+    """Restrict file/directory DACL to current user SID, SYSTEM, and Administrators."""
+    if os.name != "nt":
+        return
+    try:
+        user_sid = _get_current_user_sid()
+        if not user_sid:
+            return
+        icacls_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+        perm = "(OI)(CI)F" if path.is_dir() else "F"
+        subprocess.run(
+            [
+                icacls_exe,
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                f"*{user_sid}:{perm}",
+                f"*S-1-5-18:{perm}",
+                f"*S-1-5-32-544:{perm}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except Exception:
+        logger.warning("Failed to set owner-only DACL on %s.", path)
+
+
+def _get_or_create_installation_id(state_file: Path) -> str:
+    id_file = state_file.parent / "appcontainer_install_id"
+    try:
+        if id_file.exists():
+            val = id_file.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+        import uuid
+
+        val = uuid.uuid4().hex
+        id_file.parent.mkdir(parents=True, exist_ok=True)
+        _set_owner_only_dacl(id_file.parent)
+        id_file.write_text(val, encoding="utf-8")
+        _set_owner_only_dacl(id_file)
+        return val
+    except Exception:
+        return "ephemeral-install-id"
+
+
+def _sid_to_string(sid_ptr: int) -> str:
+    if os.name != "nt" or not sid_ptr:
+        return ""
+    adv = _get_advapi32()
+    k32 = _get_procthread_kernel32()
+    adv.ConvertSidToStringSidW.argtypes = [wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR)]
+    adv.ConvertSidToStringSidW.restype = wintypes.BOOL
+    str_ptr = wintypes.LPWSTR()
+    if not adv.ConvertSidToStringSidW(wintypes.LPVOID(sid_ptr), ctypes.byref(str_ptr)):
+        return ""
+    try:
+        return str_ptr.value or ""
+    finally:
+        if str_ptr:
+            k32.LocalFree(str_ptr)
+
+
+def _is_valid_state_entry(entry: Any, allowed_runtime_dirs: set[str], install_id: str) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("installation_id") != install_id:
+        return False
+    profile_name = entry.get("profile_name")
+    if not isinstance(profile_name, str) or not profile_name.startswith("MyCodeAI."):
+        return False
+    sid_str = entry.get("sid_str")
+    if not isinstance(sid_str, str) or not sid_str.startswith("S-1-15-2-"):
+        return False
+    if entry.get("created_by_session") is not True:
+        return False
+    ws_path = entry.get("workspace_path")
+    if ws_path is not None and not isinstance(ws_path, str):
+        return False
+    runtime_dirs = entry.get("runtime_dirs")
+    if not isinstance(runtime_dirs, list) or not all(isinstance(d, str) for d in runtime_dirs):
+        return False
+    for d in runtime_dirs:
+        norm = os.path.normcase(os.path.normpath(d))
+        if norm not in allowed_runtime_dirs:
+            return False
+    if os.name == "nt":
+        ue = _get_userenv()
+        adv = _get_advapi32()
+        derived = wintypes.LPVOID()
+        try:
+            if ue.DeriveAppContainerSidFromAppContainerName(profile_name, ctypes.byref(derived)) != 0 or not derived.value:
+                return False
+            if _sid_to_string(int(derived.value)) != sid_str:
+                return False
+        finally:
+            if derived.value:
+                adv.FreeSid(derived)
+    return True
+
+
+def _load_appcontainer_state(state_file: Path) -> list[dict[str, Any]]:
+    try:
+        if not state_file.exists():
+            return []
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return []
+        install_id = _get_or_create_installation_id(state_file)
+        allowed_rt = {os.path.normcase(os.path.normpath(d)) for d in get_interpreter_runtime_dirs()}
+        valid: list[dict[str, Any]] = []
+        for entry in data:
+            if _is_valid_state_entry(entry, allowed_rt, install_id):
+                valid.append(entry)
+            else:
+                logger.warning("Ignoring invalid/tampered AppContainer state entry.")
+        return valid
+    except Exception:
+        return []
+
+
+def _save_appcontainer_state(state_file: Path, entries: list[dict[str, Any]]) -> None:
+    try:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        _set_owner_only_dacl(state_file.parent)
+        fd = os.open(str(state_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(entries, indent=2))
+        _set_owner_only_dacl(state_file)
+    except Exception:
+        logger.warning("Failed to persist AppContainer state file.")
+
+
+def _record_appcontainer_state(
+    state_file: Path,
+    *,
+    profile_name: str,
+    sid_str: str,
+    created_by_session: bool,
+    workspace_path: Optional[str],
+    runtime_dirs: list[str],
+) -> None:
+    install_id = _get_or_create_installation_id(state_file)
+    entries = [e for e in _load_appcontainer_state(state_file) if e.get("profile_name") != profile_name]
+    entries.append(
+        {
+            "installation_id": install_id,
+            "profile_name": profile_name,
+            "sid_str": sid_str,
+            "created_by_session": created_by_session,
+            "workspace_path": workspace_path,
+            "runtime_dirs": runtime_dirs,
+        }
+    )
+    _save_appcontainer_state(state_file, entries)
+
+
+def _remove_appcontainer_state(state_file: Path, profile_name: str) -> None:
+    entries = [e for e in _load_appcontainer_state(state_file) if e.get("profile_name") != profile_name]
+    _save_appcontainer_state(state_file, entries)
+
+
+def sweep_stale_appcontainer_state(state_file: Optional[Path] = None) -> int:
+    """Remove stale AppContainer profiles and ACL entries recorded in the state file."""
+    target = state_file or _APPCONTAINER_STATE_FILE
+    entries = _load_appcontainer_state(target)
+    if not entries:
+        return 0
+    if os.name != "nt":
+        _save_appcontainer_state(target, [])
+        return len(entries)
+
+    ue = _get_userenv()
+    adv = _get_advapi32()
+    swept = 0
+    for entry in entries:
+        profile_name = entry.get("profile_name")
+        if not isinstance(profile_name, str) or not profile_name:
+            continue
+        sid = wintypes.LPVOID()
+        try:
+            hr = ue.DeriveAppContainerSidFromAppContainerName(profile_name, ctypes.byref(sid))
+            if hr == 0 and sid.value:
+                ws_path = entry.get("workspace_path")
+                if isinstance(ws_path, str) and ws_path and os.path.exists(ws_path):
+                    try:
+                        g = WorkspaceACLGrant(workspace_path=ws_path, sid_ptr=int(sid.value), applied=True)
+                        g.revoke()
+                    except Exception:
+                        pass
+                for rdir in entry.get("runtime_dirs") or []:
+                    if isinstance(rdir, str) and rdir and os.path.exists(rdir):
+                        try:
+                            rg = RuntimeRXGrant(runtime_dir=rdir, sid_ptr=int(sid.value), applied=True)
+                            rg.revoke()
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        finally:
+            if sid.value:
+                try:
+                    adv.FreeSid(sid)
+                except Exception:
+                    pass
+        if entry.get("created_by_session"):
+            try:
+                ue.DeleteAppContainerProfile(profile_name)
+            except Exception:
+                pass
+        swept += 1
+
+    _save_appcontainer_state(target, [])
+    return swept
+
+
 class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
     """Windows AppContainer + Job Object process containment (empty capability list)."""
 
@@ -425,12 +683,15 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
         profile_name: str = APPCONTAINER_PROFILE_NAME,
         active_process_limit: int = 8,
         job_memory_limit_bytes: int = 512 * 1024 * 1024,
+        state_file: Optional[Path] = None,
     ) -> None:
         super().__init__(
             active_process_limit=active_process_limit,
             job_memory_limit_bytes=job_memory_limit_bytes,
         )
         self._profile_name = profile_name
+        self._state_file = state_file or _APPCONTAINER_STATE_FILE
+        sweep_stale_appcontainer_state(self._state_file)
 
     def _get_or_create_appcontainer_sid(self) -> tuple[wintypes.LPVOID, bool]:
         ue = _get_userenv()
@@ -467,6 +728,8 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
         profile_name = self._profile_name
         sid, created_by_session = self._get_or_create_appcontainer_sid()
         grant: Optional[WorkspaceACLGrant] = None
+        runtime_grants: list[RuntimeRXGrant] = []
+        runtime_dirs: list[str] = []
         attr_buf = None
         attr_initialized = False
         handed_off = False
@@ -476,6 +739,22 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 validate_workspace_contents(Path(workspace_path))
                 grant = WorkspaceACLGrant(workspace_path=workspace_path, sid_ptr=int(sid.value))
                 grant.apply()
+                runtime_dirs = get_interpreter_runtime_dirs(args[0] if args else None)
+                for rdir in runtime_dirs:
+                    try:
+                        rg = RuntimeRXGrant(runtime_dir=rdir, sid_ptr=int(sid.value))
+                        rg.apply()
+                        runtime_grants.append(rg)
+                    except WorkspaceACLError as exc:
+                        logger.warning("Skipping runtime RX ACL grant for %s: %s", rdir, exc)
+            _record_appcontainer_state(
+                self._state_file,
+                profile_name=profile_name,
+                sid_str=_sid_to_string(int(sid.value)),
+                created_by_session=created_by_session,
+                workspace_path=workspace_path if isinstance(workspace_path, str) else None,
+                runtime_dirs=[rg.runtime_dir for rg in runtime_grants],
+            )
 
             import msvcrt
 
@@ -632,6 +911,11 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
             sandboxed = SandboxedProcess(proc=proc_wrap, job_handle=int(job_handle), contained=True)  # type: ignore[arg-type]
 
             def _cleanup_acl_and_sid() -> None:
+                for rg in reversed(runtime_grants):
+                    try:
+                        rg.revoke()
+                    except Exception:
+                        logger.warning("Failed to revoke AppContainer runtime ACL cleanly.")
                 if grant is not None:
                     try:
                         grant.revoke()
@@ -648,6 +932,7 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                             logger.warning("DeleteAppContainerProfile returned non-zero HRESULT.")
                     except Exception:
                         logger.warning("Failed to delete owned AppContainer profile.")
+                _remove_appcontainer_state(self._state_file, profile_name)
 
             sandboxed.cleanup_callback = _cleanup_acl_and_sid
             handed_off = True
@@ -661,6 +946,11 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 except Exception:
                     pass
             if not handed_off:
+                for rg in reversed(runtime_grants):
+                    try:
+                        rg.revoke()
+                    except Exception:
+                        logger.warning("Failed to revoke AppContainer runtime ACL on startup failure.")
                 if grant is not None:
                     try:
                         grant.revoke()
@@ -675,3 +965,4 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                         _get_userenv().DeleteAppContainerProfile(profile_name)
                     except Exception:
                         logger.warning("Failed to delete owned AppContainer profile on startup failure.")
+                _remove_appcontainer_state(self._state_file, profile_name)

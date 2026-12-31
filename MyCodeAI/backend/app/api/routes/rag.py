@@ -68,13 +68,19 @@ def _raise_for_rag_error(exc: Exception, *, default_detail: str) -> None:
     if isinstance(cause, (VectorStoreError, VersionRegistryError)):
         logger.exception("RAG backend storage error: %s", exc)
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=default_detail,
         ) from exc
     if isinstance(exc, RetrievalError) and cause is None:
+        msg = str(exc)
+        if msg.startswith("Query must be") or msg.startswith("top_k must be"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=msg,
+            ) from exc
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=default_detail,
         ) from exc
     logger.exception("Unexpected RAG service error: %s", exc)
     raise HTTPException(
