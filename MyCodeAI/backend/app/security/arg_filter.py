@@ -25,7 +25,7 @@ _CMD_BATCH_DANGEROUS_TOKENS: tuple[str, ...] = ("&", "%", "^", "!")
 def validate_command_args(
     args: Iterable[str],
     *,
-    platform: str = sys.platform,
+    platform: Optional[str] = None,
     resolved_executable: Optional[str] = None,
 ) -> None:
     """Reject dangerous shell metacharacters in command arguments.
@@ -35,7 +35,8 @@ def validate_command_args(
     `git log --pretty=%h` remain allowed.
     """
     arg_list = list(args)
-    is_win_batch = platform == "win32" and (
+    active_platform = sys.platform if platform is None else platform
+    is_win_batch = active_platform == "win32" and (
         resolved_executable is None
         or resolved_executable.lower().endswith((".cmd", ".bat"))
     )

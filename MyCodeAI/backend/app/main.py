@@ -66,6 +66,9 @@ def create_app() -> FastAPI:
     async def lifespan(fastapi_app: FastAPI):
         app_settings = get_settings()
         fastapi_app.state.redis = None
+        fastapi_app.state.ollama_chat_client = None
+        fastapi_app.state.ollama_embed_client = None
+        fastapi_app.state.ollama_embed_limiter = None
         if app_settings.redis_enabled:
             try:
                 import redis.asyncio as aioredis
@@ -86,12 +89,58 @@ def create_app() -> FastAPI:
                 await client.aclose()
                 raise RuntimeError("Failed to connect to Redis during startup.") from exc
             fastapi_app.state.redis = client
+        import httpx
+
+        limits = httpx.Limits(max_connections=10, max_keepalive_connections=5)
+        fastapi_app.state.ollama_chat_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
+            limits=limits,
+        )
+        fastapi_app.state.ollama_embed_client = httpx.AsyncClient(
+            timeout=30.0,
+            limits=limits,
+        )
+        from backend.app.rag.embeddings import EmbeddingConcurrencyLimiter
+
+        fastapi_app.state.ollama_embed_limiter = EmbeddingConcurrencyLimiter(
+            max_active=1,
+            max_waiting=2,
+            wait_timeout_seconds=10.0,
+        )
+        app_exc: BaseException | None = None
         try:
             yield
+        except BaseException as exc:
+            app_exc = exc
+            raise
         finally:
-            if fastapi_app.state.redis is not None:
-                await fastapi_app.state.redis.aclose()
-                fastapi_app.state.redis = None
+            fastapi_app.state.ollama_embed_limiter = None
+            cleanup_errors: list[Exception] = []
+            cancelled_exc: asyncio.CancelledError | None = None
+            for attr in ("ollama_chat_client", "ollama_embed_client", "redis"):
+                resource = getattr(fastapi_app.state, attr, None)
+                setattr(fastapi_app.state, attr, None)
+                if resource is not None:
+                    try:
+                        await resource.aclose()
+                    except asyncio.CancelledError as exc:
+                        if cancelled_exc is None:
+                            cancelled_exc = exc
+                    except Exception as exc:
+                        cleanup_errors.append(exc)
+            if app_exc is not None:
+                for exc in cleanup_errors:
+                    app_exc.add_note(f"Lifespan cleanup failure: {type(exc).__name__}")
+                if cancelled_exc is not None:
+                    raise cancelled_exc
+            elif cancelled_exc is not None:
+                for exc in cleanup_errors:
+                    cancelled_exc.add_note(f"Lifespan cleanup failure: {type(exc).__name__}")
+                raise cancelled_exc
+            elif len(cleanup_errors) == 1:
+                raise cleanup_errors[0]
+            elif len(cleanup_errors) > 1:
+                raise ExceptionGroup("Lifespan resource cleanup failed", cleanup_errors)
 
     app = FastAPI(
         title=settings.app_name,

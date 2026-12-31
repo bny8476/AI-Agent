@@ -1,4 +1,5 @@
 import ipaddress
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Literal
@@ -175,12 +176,22 @@ class Settings(BaseSettings):
     # LLM settings
     llm_provider: str = "mock"
     llm_model: str = "gpt-4o-mini"
-    llm_api_key: str = ""
     llm_base_url: str = ""
     llm_temperature: float = 0.2
     llm_max_tokens: int = 2048
     llm_timeout_seconds: int = 60
     llm_ollama_think: bool = False
+    llm_ollama_keep_alive: str = "10m"
+
+    @field_validator("llm_ollama_keep_alive")
+    @classmethod
+    def _validate_ollama_keep_alive(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.fullmatch(r"[1-9]\d*(?:ms|s|m|h)", cleaned):
+            raise ValueError(
+                "LLM_OLLAMA_KEEP_ALIVE must be a positive finite duration such as '10m', '30s', or '1h'."
+            )
+        return cleaned
 
     # Web search settings
     web_search_enabled: bool = True

@@ -1,5 +1,6 @@
 import logging
 import threading
+from dataclasses import asdict
 from datetime import datetime
 from typing import List, Optional
 
@@ -9,6 +10,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import require_admin
+from backend.app.config.settings import PROJECT_ROOT, get_settings
+from backend.app.core.resource_diagnostics import collect_resource_diagnostics
+from backend.app.core.storage_diagnostics import collect_storage_diagnostics
 from backend.app.database.connection import get_db
 from backend.app.database.models import User
 from backend.app.rag.reconcile import reconcile_rag_documents
@@ -208,3 +212,85 @@ def update_user_status(
     except Exception:
         db.rollback()
         raise
+
+
+class StorageLocationOut(BaseModel):
+    name: str
+    status: str
+    total_bytes: Optional[int] = None
+    used_bytes: Optional[int] = None
+    free_bytes: Optional[int] = None
+    free_pct: Optional[float] = None
+    error_category: Optional[str] = None
+
+
+class StorageDiagnosticsResponse(BaseModel):
+    locations: List[StorageLocationOut]
+
+
+@router.get("/diagnostics/storage", response_model=StorageDiagnosticsResponse)
+def get_storage_diagnostics(
+    _admin: User = Depends(require_admin),
+) -> StorageDiagnosticsResponse:
+    """Return best-effort local storage diagnostics for authorized administrators."""
+    settings = get_settings()
+    paths = {"chroma": PROJECT_ROOT / "data" / "chroma"}
+    if not (settings.database_url or "").strip().startswith("postgresql+psycopg://"):
+        paths["sqlite"] = PROJECT_ROOT / "data" / "mycodeai.db"
+    statuses = collect_storage_diagnostics(paths)
+    return StorageDiagnosticsResponse(
+        locations=[StorageLocationOut(**asdict(s)) for s in statuses]
+    )
+
+
+class ResourceDiagnosticsResponse(BaseModel):
+    process_memory_mb: Optional[float] = None
+    system_available_memory_mb: Optional[float] = None
+    status: str
+    error_category: Optional[str] = None
+
+
+@router.get("/diagnostics/resources", response_model=ResourceDiagnosticsResponse)
+def get_resource_diagnostics(
+    _admin: User = Depends(require_admin),
+) -> ResourceDiagnosticsResponse:
+    """Return best-effort memory diagnostics for authorized administrators."""
+    res = collect_resource_diagnostics()
+    return ResourceDiagnosticsResponse(**asdict(res))
+
+
+class DiagnosticsOverviewResponse(BaseModel):
+    storage: StorageDiagnosticsResponse
+    resources: ResourceDiagnosticsResponse
+    storage_error: Optional[str] = None
+    resources_error: Optional[str] = None
+
+
+@router.get("/diagnostics/overview", response_model=DiagnosticsOverviewResponse)
+def get_diagnostics_overview(
+    _admin: User = Depends(require_admin),
+) -> DiagnosticsOverviewResponse:
+    """Return consolidated storage and resource diagnostics for authorized administrators."""
+    storage_error: Optional[str] = None
+    try:
+        storage_res = get_storage_diagnostics(_admin)
+    except Exception:
+        storage_res = StorageDiagnosticsResponse(locations=[])
+        storage_error = "storage_diagnostics_failed"
+
+    resources_error: Optional[str] = None
+    try:
+        resources_res = get_resource_diagnostics(_admin)
+    except Exception:
+        resources_res = ResourceDiagnosticsResponse(
+            status="unknown",
+            error_category="resource_diagnostics_failed",
+        )
+        resources_error = "resource_diagnostics_failed"
+
+    return DiagnosticsOverviewResponse(
+        storage=storage_res,
+        resources=resources_res,
+        storage_error=storage_error,
+        resources_error=resources_error,
+    )

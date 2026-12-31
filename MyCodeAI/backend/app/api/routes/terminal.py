@@ -2,7 +2,7 @@ import subprocess
 import sys
 from datetime import datetime
 from functools import lru_cache
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -11,6 +11,7 @@ from backend.app.auth.dependencies import get_current_user
 from backend.app.config.settings import get_settings
 from backend.app.database.models import User
 from backend.app.projects.manager import ProjectNotFoundError
+from backend.app.security.guardrails import GuardrailsEngine
 from backend.app.terminal.approval_manager import (
     CommandApprovalError,
     CommandApprovalManager,
@@ -22,6 +23,18 @@ from backend.app.terminal.session_manager import (
     TerminalSecurityError,
     TerminalSessionManager,
 )
+
+_guardrails = GuardrailsEngine()
+
+
+def _sanitize_terminal_payload(payload: Any) -> Any:
+    try:
+        return _guardrails.sanitize_output(payload).sanitized_output
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Terminal output sanitization failed.",
+        ) from exc
 
 
 def _require_terminal_enabled() -> None:
@@ -232,12 +245,13 @@ def get_terminal_output(
     manager: TerminalSessionManager = Depends(get_terminal_manager),
 ) -> dict:
     try:
-        return manager.get_output(
+        raw_output = manager.get_output(
             session_id,
             owner_id=current_user.user_id,
             stdout_offset=stdout_offset,
             stderr_offset=stderr_offset,
         )
+        return _sanitize_terminal_payload(raw_output)
     except TerminalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -316,8 +330,8 @@ def _approval_to_out(rec: CommandApprovalRecord) -> CommandApprovalOut:
         status=rec.status,
         session_id=rec.session_id,
         exit_code=rec.exit_code,
-        output=rec.output,
-        error=rec.error,
+        output=_sanitize_terminal_payload(rec.output),
+        error=_sanitize_terminal_payload(rec.error) if rec.error is not None else None,
     )
 
 

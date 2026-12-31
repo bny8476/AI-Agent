@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from backend.app.config.settings import Settings, get_settings
 from backend.app.llm.base import LLMProvider
@@ -14,9 +14,13 @@ from backend.app.rag.vector_store import ChromaVectorStore, VectorStore
 from backend.app.rag.version_registry import RAGVersionRegistry
 
 
-def get_llm_provider(settings: Settings = Depends(get_settings)) -> LLMProvider:
+def get_llm_provider(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> LLMProvider:
     """Provide the configured LLMProvider instance."""
-    return create_llm_provider(settings)
+    chat_client = getattr(request.app.state, "ollama_chat_client", None)
+    return create_llm_provider(settings, http_client=chat_client)
 
 
 @lru_cache
@@ -26,16 +30,30 @@ def get_project_manager() -> ProjectManager:
     return ProjectManager(allowed_roots=settings.approved_root_list)
 
 
-@lru_cache
-def get_embedding_client() -> EmbeddingClient:
-    """Provide the singleton EmbeddingClient instance."""
+def get_embedding_client(request: Request | None = None) -> EmbeddingClient:
+    """Provide the EmbeddingClient instance."""
     settings = get_settings()
+    embed_client = (
+        getattr(request.app.state, "ollama_embed_client", None)
+        if request is not None
+        else None
+    )
+    embed_limiter = (
+        getattr(request.app.state, "ollama_embed_limiter", None)
+        if request is not None
+        else None
+    )
     return OllamaEmbeddingClient(
         base_url=settings.rag_embedding_base_url,
         model=settings.rag_embedding_model,
         timeout_seconds=settings.rag_embedding_timeout_seconds,
         batch_size=settings.rag_embedding_batch_size,
+        http_client=embed_client,
+        limiter=embed_limiter,
     )
+
+
+get_embedding_client.cache_clear = lambda: None  # type: ignore[attr-defined]
 
 
 @lru_cache

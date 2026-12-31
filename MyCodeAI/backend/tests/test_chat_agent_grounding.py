@@ -73,3 +73,33 @@ def test_non_rag_conversation_omits_rag_instructions() -> None:
     assert len(system_msgs) == 1
     assert "<untrusted_context>" not in system_msgs[0]
     assert "Not established by retrieved context." not in system_msgs[0]
+
+
+def test_chat_agent_places_history_before_retrieved_context_for_prefix_stability() -> None:
+    from backend.app.agent.chat_agent import ChatAgent
+    from backend.app.config.settings import Settings
+    from backend.app.llm.base import ChatMessage
+    from backend.app.llm.local import MockLLMProvider
+
+    agent = ChatAgent(Settings(), MockLLMProvider())
+    history = [
+        ChatMessage(role="user", content="First question"),
+        ChatMessage(role="assistant", content="First answer"),
+    ]
+
+    msgs_no_rag = agent.build_messages("Second question", history, retrieved_context="")
+    assert [m.role for m in msgs_no_rag] == ["system", "user", "assistant", "user"]
+    assert msgs_no_rag[-1].content == "Second question"
+
+    msgs_rag_a = agent.build_messages(
+        "Second question", history, retrieved_context="chunk A"
+    )
+    msgs_rag_b = agent.build_messages(
+        "Second question", history, retrieved_context="chunk B"
+    )
+
+    # Static system prompt + history form an identical leading prefix regardless of RAG context
+    assert msgs_rag_a[:3] == msgs_no_rag[:3]
+    assert msgs_rag_b[:3] == msgs_no_rag[:3]
+    assert "<untrusted_context>" in msgs_rag_a[4].content
+    assert msgs_rag_a[-1].content == "Second question"

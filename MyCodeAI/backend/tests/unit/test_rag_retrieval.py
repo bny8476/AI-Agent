@@ -57,10 +57,36 @@ async def test_registry_persistence_and_active_version_after_cleanup_failure(tmp
     assert store.count_records(DOCUMENTS_COLLECTION, user_id="u1") == 2
 
     # Retrieval with a fresh registry instance (simulating restart) must only return v2
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base, RAGDocument
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'ret1.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db = SessionLocal()
+    try:
+        db.add(
+            RAGDocument(
+                document_id="doc-1",
+                user_id="u1",
+                filename="notes.txt",
+                file_ext=".txt",
+                size_bytes=10,
+                version_id=r2.version_id,
+                chunks_indexed=1,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
     ret = RAGRetrievalService(
         embedding_client=emb,
         vector_store=store,
         version_registry=RAGVersionRegistry(),
+        session_factory=SessionLocal,
     )
     hits = await ret.retrieve_documents("Python", user_id="u1", document_id="doc-1")
     assert len(hits) == 1
@@ -101,9 +127,45 @@ async def test_combined_retrieval_multi_doc_threshold_and_isolation(tmp_path) ->
         code_loader=CodeLoader(project_manager=_FakePM()),
     )
 
-    await svc.ingest_document(b"Python guide", filename="guide.txt", document_id="d1", user_id="u1")
-    await svc.ingest_document(b"Unrelated cooking", filename="cook.txt", document_id="d2", user_id="u1")
+    r_d1 = await svc.ingest_document(b"Python guide", filename="guide.txt", document_id="d1", user_id="u1")
+    r_d2 = await svc.ingest_document(b"Unrelated cooking", filename="cook.txt", document_id="d2", user_id="u1")
     await svc.ingest_project("proj-1", user_id="u1")
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base, RAGDocument
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'ret2.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db = SessionLocal()
+    try:
+        db.add(
+            RAGDocument(
+                document_id="d1",
+                user_id="u1",
+                filename="guide.txt",
+                file_ext=".txt",
+                size_bytes=12,
+                version_id=r_d1.version_id,
+                chunks_indexed=1,
+            )
+        )
+        db.add(
+            RAGDocument(
+                document_id="d2",
+                user_id="u1",
+                filename="cook.txt",
+                file_ext=".txt",
+                size_bytes=17,
+                version_id=r_d2.version_id,
+                chunks_indexed=1,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
 
     ret = RAGRetrievalService(
         embedding_client=emb,
@@ -111,6 +173,7 @@ async def test_combined_retrieval_multi_doc_threshold_and_isolation(tmp_path) ->
         top_k=2,
         max_distance=0.5,
         max_context_chars=300,
+        session_factory=SessionLocal,
     )
 
     # Combined retrieval returns both Python doc and Python code, excludes unrelated cooking (distance > 0.5)

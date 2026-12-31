@@ -28,6 +28,13 @@ class ChatAgent:
     ) -> List[ChatMessage]:
         """Build bounded, ordered chat messages with optional RAG context."""
         messages: List[ChatMessage] = [ChatMessage(role="system", content=self._system_prompt())]
+
+        bounded_history = history[-MAX_CHAT_HISTORY_MESSAGES:]
+        for idx, item in enumerate(bounded_history):
+            if idx == len(bounded_history) - 1 and item.role == "user" and item.content == message:
+                continue
+            messages.append(ChatMessage(role=item.role, content=item.content))
+
         if retrieved_context:
             messages.append(
                 ChatMessage(
@@ -50,12 +57,6 @@ class ChatAgent:
                     ),
                 )
             )
-
-        bounded_history = history[-MAX_CHAT_HISTORY_MESSAGES:]
-        for idx, item in enumerate(bounded_history):
-            if idx == len(bounded_history) - 1 and item.role == "user" and item.content == message:
-                continue
-            messages.append(ChatMessage(role=item.role, content=item.content))
 
         if retrieved_context:
             messages.append(

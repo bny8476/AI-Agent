@@ -21,7 +21,12 @@ def reciprocal_rank(retrieved_ids: Sequence[str], expected_ids: set[str]) -> flo
     return 0.0
 
 
-def _make_service(doc_hits_by_query: dict[str, list[VectorSearchHit]], code_hits_by_query: dict[str, list[VectorSearchHit]]) -> RAGRetrievalService:
+def _make_service(
+    doc_hits_by_query: dict[str, list[VectorSearchHit]],
+    code_hits_by_query: dict[str, list[VectorSearchHit]],
+    *,
+    session_factory=None,
+) -> RAGRetrievalService:
     embeddings = MagicMock()
     embeddings.embed_text = AsyncMock(side_effect=lambda q: [float(len(q)), 0.1, 0.2])
 
@@ -45,6 +50,13 @@ def _make_service(doc_hits_by_query: dict[str, list[VectorSearchHit]], code_hits
     registry.get_active_versions_for_collection = MagicMock(return_value={"doc-1": "v1"})
     registry.get_active_version = MagicMock(return_value="v1")
 
+    if session_factory is None:
+        fake_db = MagicMock()
+        row = MagicMock(document_id="doc-1", version_id="v1")
+        fake_db.query.return_value.filter.return_value.all.return_value = [row]
+        fake_db.query.return_value.filter.return_value.filter.return_value.all.return_value = [row]
+        session_factory = lambda: fake_db  # noqa: E731
+
     return RAGRetrievalService(
         embedding_client=embeddings,
         vector_store=store,
@@ -52,6 +64,7 @@ def _make_service(doc_hits_by_query: dict[str, list[VectorSearchHit]], code_hits
         top_k=5,
         max_distance=0.72,
         max_context_chars=4000,
+        session_factory=session_factory,
     )
 
 
@@ -202,3 +215,74 @@ def test_deduplicate_chunks_all_duplicate_empty_whitespace_and_mixed() -> None:
         RetrievedChunk(id="ce3", text="\t", metadata={}, distance=0.3, source_type="code"),
     ]
     assert [c.id for c in _deduplicate_chunks(code_ws)] == ["ce1", "ce2", "ce3"]
+
+
+@pytest.mark.asyncio
+async def test_retrieve_documents_rejects_registry_only_orphans_and_db_errors(tmp_path) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from backend.app.database.models import Base, RAGDocument
+    from backend.app.rag.retrieval import RetrievalError
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'ret_db.db').as_posix()}")
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    db = SessionLocal()
+    try:
+        db.add(
+            RAGDocument(
+                document_id="doc-valid",
+                user_id="u1",
+                filename="valid.md",
+                file_ext=".md",
+                size_bytes=10,
+                version_id="v1",
+                chunks_indexed=1,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    q = "Find valid and orphan docs."
+    svc = _make_service(
+        {
+            q: [
+                VectorSearchHit(id="c-valid", text="Valid fact", metadata={"document_id": "doc-valid", "version_id": "v1"}, distance=0.1),
+                VectorSearchHit(id="c-orphan", text="Orphan fact", metadata={"document_id": "doc-orphan", "version_id": "v1"}, distance=0.1),
+            ]
+        },
+        {},
+        session_factory=SessionLocal,
+    )
+    svc._registry.get_active_versions_for_collection = MagicMock(
+        return_value={"doc-valid": "v1", "doc-orphan": "v1"}
+    )
+
+    # Implicit retrieval excludes doc-orphan and keeps doc-valid
+    res_imp = await svc.retrieve_documents(q, user_id="u1", top_k=5)
+    assert [c.id for c in res_imp] == ["c-valid"]
+
+    # Explicit retrieval rejects doc-orphan (missing DB row)
+    res_exp_orphan = await svc.retrieve_documents(q, user_id="u1", document_id="doc-orphan", top_k=5)
+    assert res_exp_orphan == []
+
+    # Explicit retrieval rejects wrong user
+    res_wrong_user = await svc.retrieve_documents(q, user_id="u2", document_id="doc-valid", top_k=5)
+    assert res_wrong_user == []
+
+    # Explicit retrieval rejects version mismatch
+    svc._registry.get_active_version = MagicMock(return_value="v2")
+    res_ver_mismatch = await svc.retrieve_documents(q, user_id="u1", document_id="doc-valid", top_k=5)
+    assert res_ver_mismatch == []
+
+    # DB failure fails closed with RetrievalError
+    failing_db = MagicMock()
+    failing_db.query.side_effect = RuntimeError("db down")
+    svc._session_factory = lambda: failing_db
+    with pytest.raises(RetrievalError):
+        await svc.retrieve_documents(q, user_id="u1", top_k=5)
+
+    engine.dispose()

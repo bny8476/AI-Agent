@@ -5,6 +5,7 @@ export type RagMode = "off" | "documents" | "code" | "all";
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+  rag_error?: string | null;
 }
 
 export interface ChatRequest {

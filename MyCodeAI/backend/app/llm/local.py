@@ -1,6 +1,7 @@
 import json
 import re
 from collections import deque
+from contextlib import nullcontext
 from typing import Any, AsyncIterator, List
 
 import httpx
@@ -116,11 +117,13 @@ class LocalLLMProvider(LLMProvider):
         max_tokens: int = 2048,
         timeout_seconds: int = 60,
         think: bool = False,
+        keep_alive: str = "10m",
         diagnostics_enabled: bool = False,
         max_diagnostics: int = 20,
         cf_access_client_id: str | None = None,
         cf_access_client_secret: str | None = None,
         gateway_token: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._model = model
         self._base_url = (base_url or "http://localhost:11434").rstrip("/")
@@ -128,6 +131,8 @@ class LocalLLMProvider(LLMProvider):
         self._max_tokens = max_tokens
         self._timeout = timeout_seconds
         self._think = think
+        self._keep_alive = keep_alive
+        self._http_client = http_client
         self._diagnostics_enabled = diagnostics_enabled
         self._diagnostics: deque[dict[str, Any]] = deque(maxlen=max(1, max_diagnostics))
         if cf_access_client_id is None and cf_access_client_secret is None:
@@ -198,6 +203,7 @@ class LocalLLMProvider(LLMProvider):
             "messages": serialized_messages,
             "stream": stream,
             "think": think_enabled,
+            "keep_alive": kwargs.get("keep_alive", self._keep_alive),
             "options": {
                 "temperature": kwargs.get("temperature", self._temperature),
                 "num_predict": kwargs.get("max_tokens", self._max_tokens),
@@ -209,11 +215,17 @@ class LocalLLMProvider(LLMProvider):
         payload = self._build_chat_payload(messages, stream=False, **kwargs)
         timeout = httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0)
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            client_cm = (
+                nullcontext(self._http_client)
+                if self._http_client is not None
+                else httpx.AsyncClient(timeout=timeout)
+            )
+            async with client_cm as client:
                 response = await client.post(
                     url,
                     json=payload,
                     headers=self._cf_access_headers or None,
+                    timeout=timeout,
                 )
                 response.raise_for_status()
                 data = response.json()
@@ -281,12 +293,18 @@ class LocalLLMProvider(LLMProvider):
         stream_status = "incomplete"
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            client_cm = (
+                nullcontext(self._http_client)
+                if self._http_client is not None
+                else httpx.AsyncClient(timeout=timeout)
+            )
+            async with client_cm as client:
                 async with client.stream(
                     "POST",
                     url,
                     json=payload,
                     headers=self._cf_access_headers or None,
+                    timeout=timeout,
                 ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -383,7 +401,7 @@ class MockLLMProvider(LLMProvider):
             f"[MyCodeAI Mock LLM] Received your request:\n\n"
             f"> {last_user}\n\n"
             f"Configure `LLM_PROVIDER` (e.g. `openai`, `anthropic`, `gemini`, `ollama`) "
-            f"and `LLM_API_KEY` in `.env` to connect a live model."
+            f"and `LLM_BASE_URL` in `.env` to connect a live Ollama model."
         )
         return LLMResponse(
             content=reply,

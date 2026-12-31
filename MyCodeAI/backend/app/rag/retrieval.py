@@ -1,6 +1,8 @@
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+from backend.app.database.connection import SessionLocal
+from backend.app.database.models import RAGDocument
 from backend.app.rag.chunking import _is_import_only_chunk
 from backend.app.rag.embeddings import EmbeddingClient, EmbeddingError
 from backend.app.rag.query_decomposition import decompose_query
@@ -142,6 +144,7 @@ class RAGRetrievalService:
         top_k: int = 3,
         max_distance: float = 0.65,
         max_context_chars: int = 1200,
+        session_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         if top_k <= 0:
             raise ValueError("top_k must be a positive integer.")
@@ -156,6 +159,23 @@ class RAGRetrievalService:
         self._top_k = top_k
         self._max_distance = max_distance
         self._max_context_chars = max_context_chars
+        self._session_factory = session_factory if session_factory is not None else SessionLocal
+
+    def _get_committed_document_versions(
+        self, user_id: str, *, document_id: Optional[str] = None
+    ) -> Dict[str, Optional[str]]:
+        db = self._session_factory()
+        try:
+            query = db.query(RAGDocument.document_id, RAGDocument.version_id).filter(
+                RAGDocument.user_id == user_id
+            )
+            if document_id is not None:
+                query = query.filter(RAGDocument.document_id == document_id)
+            return {row.document_id: row.version_id for row in query.all()}
+        except Exception as exc:
+            raise RetrievalError(f"Failed to validate document metadata: {exc}") from exc
+        finally:
+            db.close()
 
     def _validate_query(self, query: str) -> str:
         if not isinstance(query, str) or not query.strip():
@@ -191,6 +211,11 @@ class RAGRetrievalService:
                 )
                 if active_vid is None:
                     return []
+                committed = self._get_committed_document_versions(user_id, document_id=document_id)
+                if document_id not in committed or (
+                    committed[document_id] is not None and committed[document_id] != active_vid
+                ):
+                    return []
                 q_vec = _query_vec if _query_vec is not None else await self._embed_query(cleaned)
                 hits = self._store.query_similar(
                     DOCUMENTS_COLLECTION,
@@ -216,6 +241,14 @@ class RAGRetrievalService:
                 user_id=user_id,
                 collection=DOCUMENTS_COLLECTION,
             )
+            if not active_map:
+                return []
+            committed = self._get_committed_document_versions(user_id)
+            active_map = {
+                doc_id: vid
+                for doc_id, vid in active_map.items()
+                if doc_id in committed and (committed[doc_id] is None or committed[doc_id] == vid)
+            }
             if not active_map:
                 return []
             q_vec = _query_vec if _query_vec is not None else await self._embed_query(cleaned)

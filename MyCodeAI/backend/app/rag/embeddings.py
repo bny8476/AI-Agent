@@ -1,6 +1,8 @@
+import asyncio
 import math
 from abc import ABC, abstractmethod
-from typing import List
+from contextlib import asynccontextmanager, nullcontext
+from typing import AsyncIterator, List
 
 import httpx
 
@@ -29,6 +31,59 @@ class EmbeddingClient(ABC):
         """Embed a list of text strings into float vectors, preserving order."""
 
 
+class EmbeddingConcurrencyLimiter:
+    """Bounded active + waiting concurrency limiter for embedding operations."""
+
+    def __init__(
+        self,
+        max_active: int = 1,
+        max_waiting: int = 2,
+        wait_timeout_seconds: float = 10.0,
+    ) -> None:
+        self._max_active = max(1, max_active)
+        self._max_waiting = max(0, max_waiting)
+        self._wait_timeout_seconds = max(0.01, wait_timeout_seconds)
+        self._active = 0
+        self._waiting = 0
+        self._cond = asyncio.Condition()
+
+    @property
+    def active_count(self) -> int:
+        return self._active
+
+    @property
+    def waiting_count(self) -> int:
+        return self._waiting
+
+    @asynccontextmanager
+    async def acquire(self) -> AsyncIterator[None]:
+        async with self._cond:
+            if self._active >= self._max_active:
+                if self._waiting >= self._max_waiting:
+                    raise EmbeddingError(
+                        "Embedding service is busy; please try again shortly."
+                    )
+                self._waiting += 1
+                try:
+                    await asyncio.wait_for(
+                        self._cond.wait_for(lambda: self._active < self._max_active),
+                        timeout=self._wait_timeout_seconds,
+                    )
+                except asyncio.TimeoutError as exc:
+                    raise EmbeddingError(
+                        "Embedding request timed out waiting for capacity."
+                    ) from exc
+                finally:
+                    self._waiting -= 1
+            self._active += 1
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._active -= 1
+                self._cond.notify(1)
+
+
 class OllamaEmbeddingClient(EmbeddingClient):
     """Ollama `/api/embed` client using asynchronous HTTPX requests."""
 
@@ -41,11 +96,15 @@ class OllamaEmbeddingClient(EmbeddingClient):
         cf_access_client_id: str | None = None,
         cf_access_client_secret: str | None = None,
         gateway_token: str | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        limiter: EmbeddingConcurrencyLimiter | None = None,
     ) -> None:
         self._model = model
         self._base_url = (base_url or "http://localhost:11434").rstrip("/")
         self._timeout = timeout_seconds
         self._batch_size = max(1, batch_size)
+        self._http_client = http_client
+        self._limiter = limiter
         if cf_access_client_id is None and cf_access_client_secret is None:
             from backend.app.config.settings import get_settings
 
@@ -93,7 +152,13 @@ class OllamaEmbeddingClient(EmbeddingClient):
         all_vectors: List[List[float]] = []
         expected_dim: int | None = None
 
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        limiter_cm = self._limiter.acquire() if self._limiter is not None else nullcontext()
+        client_cm = (
+            nullcontext(self._http_client)
+            if self._http_client is not None
+            else httpx.AsyncClient(timeout=self._timeout)
+        )
+        async with limiter_cm, client_cm as client:
             for start in range(0, len(texts), self._batch_size):
                 batch = texts[start : start + self._batch_size]
                 payload = {"model": self._model, "input": batch}

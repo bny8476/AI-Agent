@@ -12,6 +12,17 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from backend.app.projects.manager import ProjectManager
+from backend.app.security.audit import (
+    AuditPersistenceError,
+    SecurityAuditRecord,
+    SecurityAuditService,
+)
+from backend.app.terminal.sandbox import (
+    SandboxedProcess,
+    SandboxError,
+    SandboxRunner,
+    WindowsJobObjectSandboxRunner,
+)
 from backend.app.security.arg_filter import validate_command_args
 from backend.app.security.command_runner import ALLOWED_COMMANDS, BLOCKED_COMMANDS
 from backend.app.security.path_validator import PathValidator
@@ -56,6 +67,7 @@ class TerminalSession:
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     started_at: Optional[datetime] = None
     _proc: Optional[subprocess.Popen[str]] = field(default=None, repr=False)
+    _sandbox: Optional[SandboxedProcess] = field(default=None, repr=False)
     _timer: Optional[threading.Timer] = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -72,6 +84,8 @@ class TerminalSessionManager:
         session_ttl_seconds: int = 1800,
         max_total_active_processes: int = 12,
         project_manager: Optional[ProjectManager] = None,
+        audit_service: Optional[SecurityAuditService] = None,
+        sandbox_runner: Optional[SandboxRunner] = None,
     ) -> None:
         self._max_sessions = max_sessions_per_user
         self._max_output = max_output_chars
@@ -83,6 +97,8 @@ class TerminalSessionManager:
         self._sessions: Dict[str, TerminalSession] = {}
         self._workspaces: Dict[str, tuple[str, str, float]] = {}
         self._manager_lock = threading.RLock()
+        self._audit_service = audit_service or SecurityAuditService()
+        self._sandbox_runner: SandboxRunner = sandbox_runner or WindowsJobObjectSandboxRunner()
 
     def _cancel_timer(self, sess: TerminalSession) -> None:
         if sess._timer is not None:
@@ -322,7 +338,21 @@ class TerminalSessionManager:
                 raise TerminalLimitError("Cannot run commands in a stopped session.")
             if sess.status == "running" and sess._proc is not None and sess._proc.poll() is None:
                 raise TerminalLimitError("A command is already running in this session.")
-            args = self._validate_command(command_str, sess.working_directory)
+            try:
+                args = self._validate_command(command_str, sess.working_directory)
+            except TerminalSecurityError:
+                self._audit_service.record_event(
+                    SecurityAuditRecord(
+                        event_type="validation.rejected",
+                        outcome="denied",
+                        source="terminal.session_manager",
+                        user_id=owner_id or None,
+                        session_id=session_id,
+                        reason_code="COMMAND_VALIDATION_FAILED",
+                    ),
+                    fail_closed=False,
+                )
+                raise
 
             active_count = sum(
                 1 for s in self._sessions.values()
@@ -333,11 +363,67 @@ class TerminalSessionManager:
                     f"Maximum global active processes ({self._max_total_active}) reached."
                 )
 
+            try:
+                self._audit_service.record_event(
+                    SecurityAuditRecord(
+                        event_type="policy.evaluated",
+                        outcome="success",
+                        source="terminal.session_manager",
+                        user_id=owner_id or None,
+                        session_id=session_id,
+                        decision="ALLOW",
+                        reason_code="PRE_EXECUTION_AUTHORIZED",
+                    ),
+                    fail_closed=True,
+                )
+            except AuditPersistenceError:
+                raise TerminalError("Terminal execution blocked: security audit persistence failed.") from None
+
             popen_kwargs["cwd"] = sess.working_directory
-            proc = subprocess.Popen(args, **popen_kwargs)
+            try:
+                sandboxed = self._sandbox_runner.spawn(args, popen_kwargs)
+                proc = sandboxed.proc
+            except SandboxError as exc:
+                self._audit_service.record_event(
+                    SecurityAuditRecord(
+                        event_type="terminal.command_failed",
+                        outcome="failed",
+                        source="terminal.session_manager",
+                        user_id=owner_id or None,
+                        session_id=session_id,
+                        reason_code="SANDBOX_SETUP_FAILED",
+                    ),
+                    fail_closed=False,
+                )
+                raise TerminalError(str(exc)) from exc
+            except Exception:
+                self._audit_service.record_event(
+                    SecurityAuditRecord(
+                        event_type="terminal.command_failed",
+                        outcome="failed",
+                        source="terminal.session_manager",
+                        user_id=owner_id or None,
+                        session_id=session_id,
+                        reason_code="PROCESS_START_FAILED",
+                    ),
+                    fail_closed=False,
+                )
+                raise
+            self._audit_service.record_event(
+                SecurityAuditRecord(
+                    event_type="terminal.command_executed",
+                    outcome="success",
+                    source="terminal.session_manager",
+                    user_id=owner_id or None,
+                    session_id=session_id,
+                    reason_code="PROCESS_STARTED",
+                ),
+                fail_closed=False,
+            )
             now = datetime.now(timezone.utc)
             sess.command = args
             sess._proc = proc
+            sess._sandbox = sandboxed
             sess.status = "running"
             sess.exit_code = None
             sess.started_at = now

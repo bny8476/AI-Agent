@@ -10,6 +10,14 @@ from backend.app.harness.registry import ToolInput, ToolRegistry, ToolResult, To
 from backend.app.models.chat import ChatRequest, WebSearchSourceSchema
 from backend.app.projects.manager import ProjectManager, ProjectNotFoundError
 from backend.app.rag.retrieval import RAGRetrievalService, RetrievalError
+from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+from backend.app.security.guardrails import (
+    TOOL_POLICY_IDS,
+    GuardrailsEngine,
+    PolicyDecision,
+    PolicyEvaluationResult,
+    build_default_guardrails_engine,
+)
 from backend.app.services.web_search import WebSearchError, WebSearchService
 
 logger = logging.getLogger("mycodeai.chat")
@@ -235,8 +243,172 @@ def _pack_combined_context(
 class ToolExecutor:
     """Executes deterministically selected ChatGPT Mode tools in order."""
 
-    def __init__(self, registry: Optional[ToolRegistry] = None) -> None:
+    def __init__(
+        self,
+        registry: Optional[ToolRegistry] = None,
+        guardrails: Optional[GuardrailsEngine] = None,
+        audit_service: Optional[SecurityAuditService] = None,
+    ) -> None:
         self._registry = registry or build_default_registry()
+        self._guardrails = guardrails or build_default_guardrails_engine()
+        self._audit_service = audit_service or SecurityAuditService()
+
+    def _record_audit_safe(
+        self,
+        *,
+        event_type: str,
+        outcome: str,
+        tool_name: str,
+        tool_input: ToolInput,
+        policy_id: Optional[str] = None,
+        decision: Optional[str] = None,
+        reason_code: Optional[str] = None,
+    ) -> None:
+        try:
+            req_id = tool_input.request_id if isinstance(tool_input.request_id, str) and tool_input.request_id.strip() else None
+            usr_id = tool_input.user_id if isinstance(tool_input.user_id, str) and tool_input.user_id.strip() else None
+            self._audit_service.record_event(
+                SecurityAuditRecord(
+                    event_type=event_type,
+                    outcome=outcome,
+                    source="harness.executor",
+                    request_id=req_id,
+                    user_id=usr_id,
+                    tool_name=tool_name,
+                    policy_id=policy_id,
+                    decision=decision,
+                    reason_code=reason_code,
+                    metadata={"tool_name": tool_name},
+                ),
+                fail_closed=False,
+            )
+        except Exception:
+            pass
+
+    def _evaluate_pre_execution(
+        self, tool_name: str, tool_input: ToolInput
+    ) -> Optional[ToolResult]:
+        policy_id = TOOL_POLICY_IDS.get(tool_name)
+        if not policy_id:
+            self._record_audit_safe(
+                event_type="policy.blocked",
+                outcome="denied",
+                tool_name=tool_name,
+                tool_input=tool_input,
+                decision=PolicyDecision.BLOCK.value,
+                reason_code="UNKNOWN_TOOL_POLICY",
+            )
+            return ToolResult(
+                used=False,
+                error=f"Tool '{tool_name}' blocked by Guardrails (UNKNOWN_TOOL_POLICY).",
+            )
+        context = {
+            "tool_name": tool_name,
+            "policy_id": policy_id,
+            "user_id": tool_input.user_id,
+            "request_id": tool_input.request_id,
+        }
+        try:
+            eval_result = self._guardrails.evaluate(policy_id, context)
+        except Exception:
+            self._record_audit_safe(
+                event_type="policy.evaluation_failed",
+                outcome="failed",
+                tool_name=tool_name,
+                tool_input=tool_input,
+                policy_id=policy_id,
+                decision=PolicyDecision.BLOCK.value,
+                reason_code="EVALUATION_ERROR",
+            )
+            return ToolResult(
+                used=False,
+                error="Tool execution blocked: Guardrails policy evaluation failed.",
+            )
+        if not isinstance(eval_result, PolicyEvaluationResult):
+            self._record_audit_safe(
+                event_type="policy.evaluation_failed",
+                outcome="failed",
+                tool_name=tool_name,
+                tool_input=tool_input,
+                policy_id=policy_id,
+                decision=PolicyDecision.BLOCK.value,
+                reason_code="INVALID_POLICY_RESULT",
+            )
+            return ToolResult(
+                used=False,
+                error="Tool execution blocked: invalid Guardrails policy result.",
+            )
+        if eval_result.decision is PolicyDecision.ALLOW:
+            self._record_audit_safe(
+                event_type="policy.evaluated",
+                outcome="success",
+                tool_name=tool_name,
+                tool_input=tool_input,
+                policy_id=policy_id,
+                decision=PolicyDecision.ALLOW.value,
+                reason_code=eval_result.reason_code,
+            )
+            return None
+        if eval_result.decision is PolicyDecision.REQUIRE_APPROVAL:
+            self._record_audit_safe(
+                event_type="policy.approval_required",
+                outcome="denied",
+                tool_name=tool_name,
+                tool_input=tool_input,
+                policy_id=policy_id,
+                decision=PolicyDecision.REQUIRE_APPROVAL.value,
+                reason_code=eval_result.reason_code,
+            )
+            return ToolResult(
+                used=False,
+                error=f"Tool '{tool_name}' requires approval ({eval_result.reason_code}).",
+            )
+        self._record_audit_safe(
+            event_type="policy.blocked",
+            outcome="denied",
+            tool_name=tool_name,
+            tool_input=tool_input,
+            policy_id=policy_id,
+            decision=PolicyDecision.BLOCK.value,
+            reason_code=eval_result.reason_code,
+        )
+        return ToolResult(
+            used=False,
+            error=f"Tool '{tool_name}' blocked by Guardrails ({eval_result.reason_code}).",
+        )
+
+    def _sanitize_tool_result(self, result: ToolResult) -> ToolResult:
+        try:
+            sanitized_context = (
+                self._guardrails.sanitize_output(result.context).sanitized_output
+                if result.context is not None
+                else None
+            )
+            sanitized_blocks = (
+                self._guardrails.sanitize_output(result.blocks).sanitized_output
+                if result.blocks
+                else []
+            )
+            sanitized_error = (
+                self._guardrails.sanitize_output(result.error).sanitized_output
+                if result.error is not None
+                else None
+            )
+            return ToolResult(
+                context=sanitized_context,
+                blocks=sanitized_blocks,
+                sources=result.sources,
+                used=result.used,
+                error=sanitized_error,
+            )
+        except Exception:
+            return ToolResult(
+                context=None,
+                blocks=[],
+                sources=result.sources,
+                used=False,
+                error="Tool output sanitization failed.",
+            )
 
     async def execute(
         self,
@@ -266,7 +438,42 @@ class ToolExecutor:
 
         for tool_name in self._registry.select_tools(request):
             spec = self._registry.get(tool_name)
-            result = await spec.handler(tool_input)
+            denial = self._evaluate_pre_execution(tool_name, tool_input)
+            if denial is not None:
+                result = denial
+            else:
+                try:
+                    raw_result = await spec.handler(tool_input)
+                except Exception:
+                    self._record_audit_safe(
+                        event_type="tool.failed",
+                        outcome="failed",
+                        tool_name=tool_name,
+                        tool_input=tool_input,
+                        policy_id=TOOL_POLICY_IDS.get(tool_name),
+                        reason_code="HANDLER_EXCEPTION",
+                    )
+                    result = ToolResult(used=False, error="Tool execution failed.")
+                else:
+                    result = self._sanitize_tool_result(raw_result)
+                    if result.error and not result.used:
+                        self._record_audit_safe(
+                            event_type="tool.failed",
+                            outcome="failed",
+                            tool_name=tool_name,
+                            tool_input=tool_input,
+                            policy_id=TOOL_POLICY_IDS.get(tool_name),
+                            reason_code="TOOL_RESULT_ERROR",
+                        )
+                    else:
+                        self._record_audit_safe(
+                            event_type="tool.completed",
+                            outcome="success",
+                            tool_name=tool_name,
+                            tool_input=tool_input,
+                            policy_id=TOOL_POLICY_IDS.get(tool_name),
+                            reason_code="OK",
+                        )
             if tool_name == "web_search":
                 web_search_context = result.context
                 sources = result.sources

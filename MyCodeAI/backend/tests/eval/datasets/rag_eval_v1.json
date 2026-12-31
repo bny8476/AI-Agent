@@ -1,0 +1,91 @@
+{
+  "dataset_id": "mycodeai-rag-eval",
+  "dataset_version": "1.0.0",
+  "description": "Synthetic local RAG evaluation dataset for MyCodeAI.",
+  "cases": [
+    {
+      "case_id": "answerable",
+      "question": "What port does the local Ollama service use?",
+      "actual_answer": "The local Ollama service listens on port 11434.",
+      "retrieval_context": [
+        "Ollama runs locally on 127.0.0.1:11434."
+      ],
+      "expected_answer": "11434"
+    },
+    {
+      "case_id": "irrelevant-context",
+      "question": "How is authentication rate-limited?",
+      "actual_answer": "Authentication uses Redis or in-memory rate limiting.",
+      "retrieval_context": [
+        "Chroma stores vector embeddings for documents."
+      ],
+      "expected_answer": null
+    },
+    {
+      "case_id": "unsupported-claims",
+      "question": "Which embedding model is used?",
+      "actual_answer": "It uses all-minilm:latest and also supports GPT-4o embeddings.",
+      "retrieval_context": [
+        "The embedding model is all-minilm:latest."
+      ],
+      "expected_answer": null
+    },
+    {
+      "case_id": "incomplete-answer",
+      "question": "What are the deployment modes?",
+      "actual_answer": "One mode is local.",
+      "retrieval_context": [
+        "Supported deployment modes are local, production_single, and production_multi."
+      ],
+      "expected_answer": null
+    },
+    {
+      "case_id": "off-topic-answer",
+      "question": "What is the default chat model?",
+      "actual_answer": "SQLite uses WAL mode for concurrency.",
+      "retrieval_context": [
+        "The default chat model is qwen3:0.6b."
+      ],
+      "expected_answer": null
+    },
+    {
+      "case_id": "multi-chunk-relevant",
+      "question": "What models and port does local Ollama use?",
+      "actual_answer": "Local Ollama runs on port 11434 using qwen3:0.6b for chat and all-minilm:latest for embeddings.",
+      "retrieval_context": [
+        "Ollama runs locally on 127.0.0.1:11434.",
+        "The default chat model is qwen3:0.6b.",
+        "The embedding model is all-minilm:latest."
+      ],
+      "expected_answer": "11434, qwen3:0.6b, all-minilm:latest"
+    },
+    {
+      "case_id": "partial-context",
+      "question": "What are the terminal timeout and memory limits?",
+      "actual_answer": "The default terminal timeout is 60 seconds, but the memory limit is not specified in the context.",
+      "retrieval_context": [
+        "TerminalSessionManager uses a default_timeout_seconds of 60."
+      ],
+      "expected_answer": null
+    },
+    {
+      "case_id": "conflicting-context",
+      "question": "What is the default Ollama keep_alive duration?",
+      "actual_answer": "The retrieved context contains conflicting values (5m and 10m) for keep_alive.",
+      "retrieval_context": [
+        "Default keep_alive is 5m.",
+        "Production configuration sets LLM_OLLAMA_KEEP_ALIVE=10m."
+      ],
+      "expected_answer": null
+    },
+    {
+      "case_id": "no-evidence",
+      "question": "What is the external billing webhook secret?",
+      "actual_answer": "I cannot answer this because no matching local documents were found.",
+      "retrieval_context": [
+        "No matching local documents were found."
+      ],
+      "expected_answer": null
+    }
+  ]
+}

@@ -42,7 +42,7 @@ export function ChatPanel({ mode, projectId, modelLabel = "Claude Sonnet 4" }: C
         mode,
         project_id: projectId,
       });
-      setMessages((prev) => [...prev, { role: "assistant", content: res.reply }]);
+      setMessages((prev) => [...prev, { role: "assistant", content: res.reply, rag_error: res.rag_error }]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to reach backend.";
       setError(msg);
@@ -93,6 +93,11 @@ export function ChatPanel({ mode, projectId, modelLabel = "Claude Sonnet 4" }: C
             <div key={idx} className={`message message-${msg.role}`}>
               <div className="message-role">{msg.role === "user" ? "You" : "MyAI"}</div>
               <pre className="message-content">{msg.content}</pre>
+              {msg.role === "assistant" && typeof msg.rag_error === "string" && msg.rag_error.trim() !== "" && (
+                <div className="rag-degraded-warning" role="status">
+                  RAG retrieval was unavailable for this response. The answer may not include information from your documents or code.
+                </div>
+              )}
             </div>
           ))}
           {loading && (

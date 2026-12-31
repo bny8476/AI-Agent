@@ -25,6 +25,7 @@ def test_run_safe_command_rejects_dangerous_tokens(tmp_path: Path, bad_arg: str)
 def test_run_safe_command_rejects_batch_tokens_on_cmd_and_allows_on_exe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_arg: str
 ) -> None:
+    monkeypatch.setattr("backend.app.security.arg_filter.sys.platform", "win32")
     monkeypatch.setattr("backend.app.security.command_runner.shutil.which", lambda _cmd: r"C:\tools\npm.CMD")
     with pytest.raises(CommandExecutionError, match="Disallowed shell operator"):
         run_safe_command(tmp_path, ["npm", bad_arg])
