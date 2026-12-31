@@ -500,11 +500,17 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
             size = ctypes.c_size_t(0)
             k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
             if size.value == 0:
-                os.close(out_r); os.close(out_w); os.close(err_r); os.close(err_w)
+                os.close(out_r)
+                os.close(out_w)
+                os.close(err_r)
+                os.close(err_w)
                 raise SandboxError("Failed to query ProcThreadAttributeList size.")
             attr_buf = ctypes.create_string_buffer(size.value)
             if not k32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(size)):
-                os.close(out_r); os.close(out_w); os.close(err_r); os.close(err_w)
+                os.close(out_r)
+                os.close(out_w)
+                os.close(err_r)
+                os.close(err_w)
                 raise SandboxError("Failed to initialize ProcThreadAttributeList.")
             attr_initialized = True
 
@@ -517,7 +523,10 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 None,
                 None,
             ):
-                os.close(out_r); os.close(out_w); os.close(err_r); os.close(err_w)
+                os.close(out_r)
+                os.close(out_w)
+                os.close(err_r)
+                os.close(err_w)
                 raise SandboxError("Failed to set AppContainer security capabilities attribute.")
 
             if not k32.UpdateProcThreadAttribute(
@@ -529,7 +538,10 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 None,
                 None,
             ):
-                os.close(out_r); os.close(out_w); os.close(err_r); os.close(err_w)
+                os.close(out_r)
+                os.close(out_w)
+                os.close(err_r)
+                os.close(err_w)
                 raise SandboxError("Failed to set AppContainer handle-list attribute.")
 
             launch_kwargs = dict(popen_kwargs)
@@ -539,7 +551,10 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
 
             job_handle = k32.CreateJobObjectW(None, None)
             if not job_handle:
-                os.close(out_r); os.close(out_w); os.close(err_r); os.close(err_w)
+                os.close(out_r)
+                os.close(out_w)
+                os.close(err_r)
+                os.close(err_w)
                 raise SandboxError("Failed to create Windows Job Object for AppContainer.")
 
             info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
@@ -557,7 +572,10 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 ctypes.sizeof(info),
             ):
                 k32.CloseHandle(job_handle)
-                os.close(out_r); os.close(out_w); os.close(err_r); os.close(err_w)
+                os.close(out_r)
+                os.close(out_w)
+                os.close(err_r)
+                os.close(err_w)
                 raise SandboxError("Failed to configure Windows Job Object for AppContainer.")
 
             si = _STARTUPINFOEXW()
@@ -585,7 +603,8 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
             if not ok:
                 err_code = ctypes.get_last_error()
                 k32.CloseHandle(job_handle)
-                os.close(out_r); os.close(err_r)
+                os.close(out_r)
+                os.close(err_r)
                 raise SandboxError(f"CreateProcessW failed for AppContainer (winerr={err_code}).")
 
             if not k32.AssignProcessToJobObject(job_handle, pi.hProcess):
@@ -593,7 +612,8 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 k32.CloseHandle(pi.hThread)
                 k32.CloseHandle(pi.hProcess)
                 k32.CloseHandle(job_handle)
-                os.close(out_r); os.close(err_r)
+                os.close(out_r)
+                os.close(err_r)
                 raise SandboxError("Failed to assign AppContainer process to Job Object.")
 
             if k32.ResumeThread(pi.hThread) == 0xFFFFFFFF:
@@ -601,7 +621,8 @@ class WindowsAppContainerSandboxRunner(WindowsJobObjectSandboxRunner):
                 k32.CloseHandle(pi.hThread)
                 k32.CloseHandle(pi.hProcess)
                 k32.CloseHandle(job_handle)
-                os.close(out_r); os.close(err_r)
+                os.close(out_r)
+                os.close(err_r)
                 raise SandboxError("Failed to resume AppContainer primary thread.")
 
             k32.CloseHandle(pi.hThread)

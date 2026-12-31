@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from pydantic import ValidationError
 
 from backend.app.llm.base import LLMResponse
 from backend.tests.eval.ollama_judge import OllamaDeepEvalJudge
 from backend.tests.eval.rag_eval import (
     EVALUATOR_VERSION,
     METRIC_DEFINITION_VERSION,
-    REPORT_SCHEMA_VERSION,
     LocalRAGEvaluator,
     RAGEvalCase,
     RAGEvalDataset,

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import types
 from unittest.mock import MagicMock
 
 import pytest
@@ -116,6 +115,7 @@ def test_limit_flags_and_cleanup() -> None:
 def test_kernel32_api_declarations_use_pointer_sized_handles() -> None:
     import ctypes
     from ctypes import wintypes
+
     from backend.app.terminal.sandbox import _get_kernel32
 
     k32 = _get_kernel32()

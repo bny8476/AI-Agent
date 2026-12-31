@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.app.database.connection import Base, configure_sqlite_pragmas
 from backend.app.database.models import SecurityAuditEvent
 from backend.app.harness.executor import ToolExecutor
-from backend.app.harness.registry import ToolRegistry, ToolSpec, ToolResult
+from backend.app.harness.registry import ToolRegistry, ToolResult, ToolSpec
 from backend.app.security.audit import SecurityAuditService
 from backend.app.security.guardrails import (
     TOOL_POLICY_IDS,

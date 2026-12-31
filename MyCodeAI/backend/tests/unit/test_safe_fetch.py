@@ -7,9 +7,10 @@ import ssl
 
 import httpx
 import pytest
-import trustme
 
 from backend.app.security.safe_fetch import SafeFetchError, safe_fetch
+
+trustme = pytest.importorskip("trustme")
 
 
 class _RecordingTransport(httpx.AsyncBaseTransport):

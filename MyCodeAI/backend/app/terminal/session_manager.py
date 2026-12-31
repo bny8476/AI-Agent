@@ -12,20 +12,20 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 from backend.app.projects.manager import ProjectManager
+from backend.app.security.arg_filter import validate_command_args
 from backend.app.security.audit import (
     AuditPersistenceError,
     SecurityAuditRecord,
     SecurityAuditService,
 )
+from backend.app.security.command_runner import ALLOWED_COMMANDS, BLOCKED_COMMANDS
+from backend.app.security.path_validator import PathValidator
 from backend.app.terminal.sandbox import (
     SandboxedProcess,
     SandboxError,
     SandboxRunner,
     WindowsJobObjectSandboxRunner,
 )
-from backend.app.security.arg_filter import validate_command_args
-from backend.app.security.command_runner import ALLOWED_COMMANDS, BLOCKED_COMMANDS
-from backend.app.security.path_validator import PathValidator
 
 _BLOCKED_INTERPRETERS: Set[str] = {"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "wscript", "cscript", "mshta"}
 _BLOCKED_GIT_SUBCOMMANDS: Set[str] = {"config", "credential", "remote", "push", "clone"}
