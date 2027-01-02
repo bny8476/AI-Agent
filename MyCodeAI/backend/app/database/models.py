@@ -170,3 +170,15 @@ class SecurityAuditEvent(Base):
     decision: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
     reason_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     metadata_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    chain_seq: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    prev_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    record_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class SecurityAuditChainAnchor(Base):
+    __tablename__ = "security_audit_chain_anchors"
+
+    anchor_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_pruned_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_pruned_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

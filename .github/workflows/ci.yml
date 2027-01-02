@@ -204,4 +204,4 @@ jobs:
         run: python -m backend.app.database.migrate upgrade
       - name: Run migration, auth, chat, and projects tests
         run: |
-          python -m pytest backend/tests/integration/test_migrations_and_backup.py backend/tests/unit/test_database_dialect.py backend/tests/integration/test_auth_and_authorization.py backend/tests/integration/test_chat_api.py backend/tests/integration/test_projects_api.py -q
+          python -m pytest backend/tests/integration/test_migrations_and_backup.py backend/tests/unit/test_database_dialect.py backend/tests/integration/test_auth_and_authorization.py backend/tests/integration/test_chat_api.py backend/tests/integration/test_projects_api.py backend/tests/unit/test_audit_chain.py backend/tests/unit/test_audit_retention.py backend/tests/integration/test_postgres_audit_concurrency.py -q

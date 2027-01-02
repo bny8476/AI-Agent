@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -38,6 +40,16 @@ ALLOWED_EVENT_TYPES: frozenset[str] = frozenset({
     "auth.failed",
     "auth.rate_limited",
     "authz.denied",
+    "auth.login_succeeded",
+    "auth.login_failed",
+    "auth.login_rate_limited",
+    "auth.logout_succeeded",
+    "auth.access_denied",
+    "auth.token_invalid",
+    "auth.admin_denied",
+    "admin.user_suspended",
+    "admin.user_reactivated",
+    "admin.audit_events_viewed",
 })
 
 ALLOWED_OUTCOMES: frozenset[str] = frozenset({"success", "denied", "failed"})
@@ -140,6 +152,61 @@ def _validate_and_sanitize_metadata(
     return encoded
 
 
+AUDIT_CHAIN_VERSION = 1
+GENESIS_PREV_HASH = "0" * 64
+
+
+def _normalize_utc_iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def canonicalize_audit_payload(
+    *,
+    chain_seq: int,
+    prev_hash: str,
+    event_id: str,
+    event_type: str,
+    occurred_at: datetime,
+    outcome: str,
+    source: str,
+    request_id: Optional[str],
+    user_id: Optional[str],
+    session_id: Optional[str],
+    tool_name: Optional[str],
+    policy_id: Optional[str],
+    decision: Optional[str],
+    reason_code: Optional[str],
+    metadata_json: Optional[str],
+) -> bytes:
+    payload = {
+        "v": AUDIT_CHAIN_VERSION,
+        "chain_seq": chain_seq,
+        "prev_hash": prev_hash,
+        "event_id": event_id,
+        "event_type": event_type,
+        "occurred_at": _normalize_utc_iso(occurred_at),
+        "outcome": outcome,
+        "source": source,
+        "request_id": request_id,
+        "user_id": user_id,
+        "session_id": session_id,
+        "tool_name": tool_name,
+        "policy_id": policy_id,
+        "decision": decision,
+        "reason_code": reason_code,
+        "metadata_json": metadata_json,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def compute_audit_record_hash(**kwargs: Any) -> str:
+    return hashlib.sha256(canonicalize_audit_payload(**kwargs)).hexdigest()
+
+
+
+
 class SecurityAuditService:
     """Append-only durable security audit logger using isolated SQLAlchemy sessions."""
 
@@ -192,7 +259,59 @@ class SecurityAuditService:
 
         session: Session | None = None
         try:
+            from sqlalchemy import text
+
+            from backend.app.database.models import SecurityAuditChainAnchor
+
             session = self._session_factory()
+            dialect_name = session.bind.dialect.name if session.bind is not None else ""
+            if dialect_name == "sqlite":
+                session.rollback()
+                session.execute(text("BEGIN IMMEDIATE"))
+            elif dialect_name == "postgresql":
+                session.execute(text("SELECT pg_advisory_xact_lock(924501)"))
+
+            last_row = (
+                session.query(SecurityAuditEvent)
+                .filter(SecurityAuditEvent.chain_seq.isnot(None))
+                .order_by(SecurityAuditEvent.chain_seq.desc())
+                .first()
+            )
+            if last_row is not None and last_row.chain_seq is not None and last_row.record_hash:
+                next_seq = last_row.chain_seq + 1
+                prev_hash = last_row.record_hash
+            else:
+                anchor = (
+                    session.query(SecurityAuditChainAnchor)
+                    .filter(SecurityAuditChainAnchor.anchor_id == "default")
+                    .first()
+                )
+                if anchor is not None:
+                    next_seq = anchor.last_pruned_seq + 1
+                    prev_hash = anchor.last_pruned_hash
+                else:
+                    next_seq = 1
+                    prev_hash = GENESIS_PREV_HASH
+
+            row.chain_seq = next_seq
+            row.prev_hash = prev_hash
+            row.record_hash = compute_audit_record_hash(
+                chain_seq=next_seq,
+                prev_hash=prev_hash,
+                event_id=row.event_id,
+                event_type=row.event_type,
+                occurred_at=row.occurred_at,
+                outcome=row.outcome,
+                source=row.source,
+                request_id=row.request_id,
+                user_id=row.user_id,
+                session_id=row.session_id,
+                tool_name=row.tool_name,
+                policy_id=row.policy_id,
+                decision=row.decision,
+                reason_code=row.reason_code,
+                metadata_json=row.metadata_json,
+            )
             session.add(row)
             session.commit()
             return True
@@ -216,3 +335,227 @@ class SecurityAuditService:
                     session.close()
                 except Exception:
                     pass
+
+
+DEFAULT_AUDIT_RETENTION_DAYS = 90
+MIN_AUDIT_RETENTION_DAYS = 7
+MAX_AUDIT_RETENTION_DAYS = 3650
+DEFAULT_PRUNE_BATCH_SIZE = 500
+
+
+def resolve_audit_retention_days(retention_days: Optional[int] = None) -> int:
+    """Validate and resolve the audit retention period in days."""
+    if retention_days is None:
+        raw = os.getenv("MYCODEAI_AUDIT_RETENTION_DAYS")
+        if raw is None or not raw.strip():
+            return DEFAULT_AUDIT_RETENTION_DAYS
+        try:
+            retention_days = int(raw.strip())
+        except ValueError as exc:
+            raise ValueError("Invalid MYCODEAI_AUDIT_RETENTION_DAYS value.") from exc
+    if isinstance(retention_days, bool) or not isinstance(retention_days, int):
+        raise ValueError("retention_days must be an integer.")
+    if retention_days < MIN_AUDIT_RETENTION_DAYS or retention_days > MAX_AUDIT_RETENTION_DAYS:
+        raise ValueError(
+            f"retention_days must be between {MIN_AUDIT_RETENTION_DAYS} and {MAX_AUDIT_RETENTION_DAYS}."
+        )
+    return retention_days
+
+
+def prune_security_audit_events(
+    *,
+    retention_days: Optional[int] = None,
+    batch_size: int = DEFAULT_PRUNE_BATCH_SIZE,
+    now: Optional[datetime] = None,
+    session_factory=None,
+) -> Dict[str, Any]:
+    """Explicitly prune security_audit_events older than the configured UTC cutoff in bounded batches."""
+    from backend.app.database.connection import SessionLocal
+    from backend.app.database.models import SecurityAuditEvent
+
+    days = resolve_audit_retention_days(retention_days)
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1 or batch_size > 5000:
+        raise ValueError("batch_size must be between 1 and 5000.")
+
+    ref_now = now if now is not None else datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    cutoff = ref_now - timedelta(days=days)
+
+    factory = session_factory if session_factory is not None else SessionLocal
+    deleted_total = 0
+    try:
+        while True:
+            db = factory()
+            try:
+                from sqlalchemy import text
+
+                dialect_name = db.bind.dialect.name if db.bind is not None else ""
+                if dialect_name == "sqlite":
+                    db.rollback()
+                    db.execute(text("BEGIN IMMEDIATE"))
+                elif dialect_name == "postgresql":
+                    db.execute(text("SELECT pg_advisory_xact_lock(924501)"))
+
+                rows_to_delete = (
+                    db.query(SecurityAuditEvent)
+                    .filter(SecurityAuditEvent.occurred_at < cutoff)
+                    .order_by(SecurityAuditEvent.occurred_at.asc(), SecurityAuditEvent.chain_seq.asc())
+                    .limit(batch_size)
+                    .all()
+                )
+                if not rows_to_delete:
+                    break
+                ids = [r.event_id for r in rows_to_delete]
+                hashed_in_batch = [
+                    r for r in rows_to_delete if r.chain_seq is not None and r.record_hash is not None
+                ]
+                if hashed_in_batch:
+                    from backend.app.database.models import SecurityAuditChainAnchor
+
+                    tip = max(hashed_in_batch, key=lambda r: r.chain_seq)  # type: ignore[arg-type,return-value]
+                    anchor = (
+                        db.query(SecurityAuditChainAnchor)
+                        .filter(SecurityAuditChainAnchor.anchor_id == "default")
+                        .first()
+                    )
+                    if anchor is None:
+                        anchor = SecurityAuditChainAnchor(
+                            anchor_id="default",
+                            last_pruned_seq=tip.chain_seq,
+                            last_pruned_hash=tip.record_hash,
+                            updated_at=datetime.now(timezone.utc),
+                        )
+                        db.add(anchor)
+                    elif tip.chain_seq is not None and tip.chain_seq > anchor.last_pruned_seq:
+                        anchor.last_pruned_seq = tip.chain_seq
+                        anchor.last_pruned_hash = tip.record_hash or anchor.last_pruned_hash
+                        anchor.updated_at = datetime.now(timezone.utc)
+                deleted = (
+                    db.query(SecurityAuditEvent)
+                    .filter(SecurityAuditEvent.event_id.in_(ids))
+                    .delete(synchronize_session=False)
+                )
+                db.commit()
+                deleted_total += int(deleted or 0)
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+        return {
+            "status": "ok",
+            "deleted_count": deleted_total,
+            "cutoff": cutoff.isoformat(),
+            "retention_days": days,
+        }
+    except Exception:
+        return {
+            "status": "error",
+            "deleted_count": deleted_total,
+            "cutoff": cutoff.isoformat(),
+            "retention_days": days,
+            "error": "Audit pruning failed.",
+        }
+
+
+def verify_audit_chain(*, session_factory=None) -> Dict[str, Any]:
+    """Read-only verification of the SHA-256 security audit hash chain."""
+    from backend.app.database.connection import SessionLocal
+    from backend.app.database.models import SecurityAuditChainAnchor, SecurityAuditEvent
+
+    factory = session_factory if session_factory is not None else SessionLocal
+    db = factory()
+    try:
+        legacy_count = (
+            db.query(SecurityAuditEvent)
+            .filter(
+                (SecurityAuditEvent.chain_seq.is_(None))
+                | (SecurityAuditEvent.record_hash.is_(None))
+            )
+            .count()
+        )
+        anchor = (
+            db.query(SecurityAuditChainAnchor)
+            .filter(SecurityAuditChainAnchor.anchor_id == "default")
+            .first()
+        )
+        hashed_rows = (
+            db.query(SecurityAuditEvent)
+            .filter(SecurityAuditEvent.chain_seq.isnot(None))
+            .order_by(SecurityAuditEvent.chain_seq.asc())
+            .all()
+        )
+
+        expected_seq = anchor.last_pruned_seq + 1 if anchor is not None else 1
+        expected_prev = anchor.last_pruned_hash if anchor is not None else GENESIS_PREV_HASH
+        verified_count = 0
+        incomplete_detected = False
+
+        for row in hashed_rows:
+            recomputed = compute_audit_record_hash(
+                chain_seq=row.chain_seq,
+                prev_hash=row.prev_hash,
+                event_id=row.event_id,
+                event_type=row.event_type,
+                occurred_at=row.occurred_at,
+                outcome=row.outcome,
+                source=row.source,
+                request_id=row.request_id,
+                user_id=row.user_id,
+                session_id=row.session_id,
+                tool_name=row.tool_name,
+                policy_id=row.policy_id,
+                decision=row.decision,
+                reason_code=row.reason_code,
+                metadata_json=row.metadata_json,
+            )
+            if row.record_hash != recomputed:
+                return {
+                    "status": "tampered",
+                    "verified_count": verified_count,
+                    "legacy_count": legacy_count,
+                    "anchor_present": anchor is not None,
+                    "detail": "Record hash mismatch detected.",
+                }
+            if row.chain_seq != expected_seq or row.prev_hash != expected_prev:
+                incomplete_detected = True
+            else:
+                verified_count += 1
+            expected_seq = (row.chain_seq or expected_seq) + 1
+            expected_prev = row.record_hash
+
+        if incomplete_detected:
+            return {
+                "status": "incomplete",
+                "verified_count": verified_count,
+                "legacy_count": legacy_count,
+                "anchor_present": anchor is not None,
+                "detail": "Chain sequence or previous-hash discontinuity detected.",
+            }
+
+        if legacy_count > 0:
+            return {
+                "status": "legacy_unverified",
+                "verified_count": verified_count,
+                "legacy_count": legacy_count,
+                "anchor_present": anchor is not None,
+                "detail": "Legacy unhashed audit records present.",
+            }
+        return {
+            "status": "valid",
+            "verified_count": verified_count,
+            "legacy_count": 0,
+            "anchor_present": anchor is not None,
+            "detail": "Audit chain verified.",
+        }
+    except Exception:
+        return {
+            "status": "error",
+            "verified_count": 0,
+            "legacy_count": 0,
+            "anchor_present": False,
+            "detail": "Audit chain verification failed.",
+        }
+    finally:
+        db.close()
