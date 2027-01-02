@@ -55,7 +55,7 @@ describe("PWA manifest and HTML integration", () => {
   it("integrates manifest link and theme-color in index.html while preserving favicon and title", () => {
     const html = readFileSync(resolve(frontendRoot, "index.html"), "utf-8");
     expect(html).toContain('<meta name="theme-color" content="#141418" />');
-    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />');
     expect(html).toContain('<link rel="icon" type="image/png" href="/agentra-logo.png" />');
     expect(html).toContain("<title>Agentra — AI Workspace</title>");
   });
