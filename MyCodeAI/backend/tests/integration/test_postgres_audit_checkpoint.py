@@ -43,13 +43,12 @@ def test_postgres_checkpoint_export_and_verify(tmp_path: Path):
 
         export_res = export_audit_checkpoint(session_factory=sf, checkpoint_path=cp_path)
         assert export_res.status == "exported"
-        assert export_res.checkpoint is not None
-        assert export_res.checkpoint.chain_seq == 3
+        assert export_res.chain_seq == 3
 
         persisted = read_audit_checkpoint(cp_path)
         assert persisted is not None
         assert persisted.chain_seq == 3
-        assert persisted.record_hash == export_res.checkpoint.record_hash
+        assert persisted.record_hash == export_res.record_hash
 
         ver = verify_audit_checkpoint(session_factory=sf, checkpoint_path=cp_path)
         assert ver.status == "valid"
@@ -105,8 +104,7 @@ def test_postgres_checkpoint_export_waits_for_advisory_lock(tmp_path: Path):
             export_res = exporter_fut.result(timeout=10.0)
 
         assert export_res.status == "exported"
-        assert export_res.checkpoint is not None
-        assert export_res.checkpoint.chain_seq == 1
+        assert export_res.chain_seq == 1
 
         ver = verify_audit_checkpoint(session_factory=sf, checkpoint_path=cp_path)
         assert ver.status == "valid"
@@ -187,8 +185,7 @@ def test_postgres_pruning_and_checkpoint_reconciliation(tmp_path: Path):
 
         pre_export = export_audit_checkpoint(session_factory=sf, checkpoint_path=cp_path)
         assert pre_export.status == "exported"
-        assert pre_export.checkpoint is not None
-        assert pre_export.checkpoint.chain_seq == 4
+        assert pre_export.chain_seq == 4
 
         pruned = prune_security_audit_events(
             retention_days=30,
