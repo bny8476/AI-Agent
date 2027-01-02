@@ -136,6 +136,19 @@ async def test_combined_retrieval_multi_doc_threshold_and_isolation(tmp_path) ->
 
     from backend.app.database.models import Base, RAGDocument
 
+    # Wait until a probe query succeeds (10s cap) before assertions
+    import time as _time
+
+    _deadline = _time.monotonic() + 10.0
+    while True:
+        try:
+            store.query_similar("rag_documents", [0.1, 0.2, 0.3], user_id="u1", top_k=1)
+            break
+        except Exception:
+            if _time.monotonic() >= _deadline:
+                raise
+            _time.sleep(0.1)
+
     engine = create_engine(f"sqlite:///{(tmp_path / 'ret2.db').as_posix()}")
     Base.metadata.create_all(bind=engine)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

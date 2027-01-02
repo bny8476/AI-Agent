@@ -287,5 +287,5 @@ def test_query_similar_raises_vector_store_error_after_max_retries(monkeypatch, 
 
     with pytest.raises(vs.VectorStoreError, match="Failed to query vector store"):
         store.query_similar(DOCUMENTS_COLLECTION, [1.0, 0.0], user_id="u1")
-    assert attempts["count"] == 3
-    assert sum("Transient ChromaDB HNSW query error" in r.message for r in caplog.records) == 2
+    assert attempts["count"] == 5
+    assert sum("Transient ChromaDB HNSW query error" in r.message for r in caplog.records) == 4

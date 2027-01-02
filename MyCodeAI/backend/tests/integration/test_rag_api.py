@@ -394,3 +394,21 @@ def test_retrieval_never_returns_silent_empty_200_on_store_or_metadata_failure(r
             assert leak not in body_meta["detail"]
     finally:
         rag_test_env["retrieval"]._get_committed_document_versions = orig_lookup
+
+
+def test_ingest_then_immediate_search_no_probe_wait(rag_test_env):
+    """Real user path: ingest a document and immediately call retrieval API with no probe wait."""
+    client: TestClient = rag_test_env["client"]
+    up = client.post(
+        "/api/rag/documents",
+        files={"file": ("immediate.txt", b"FastAPI immediate retrieval test", "text/plain")},
+    )
+    assert up.status_code == 201
+    doc_id = up.json()["document_id"]
+
+    res = client.post(
+        "/api/rag/documents/search",
+        json={"query": "FastAPI immediate", "document_ids": [doc_id]},
+    )
+    assert res.status_code == 200
+    assert res.json()["total"] >= 1

@@ -1,4 +1,5 @@
 import logging
+import os
 import math
 import time
 from abc import ABC, abstractmethod
@@ -270,7 +271,8 @@ class ChromaVectorStore(VectorStore):
             if user_count == 0:
                 return []
             res = None
-            for attempt in range(3):
+            max_attempts = max(1, int(os.getenv("CHROMA_QUERY_RETRIES", "5")))
+            for attempt in range(max_attempts):
                 try:
                     res = col.query(
                         query_embeddings=[q_vec],
@@ -279,15 +281,35 @@ class ChromaVectorStore(VectorStore):
                     )
                     break
                 except Exception as exc:
-                    if attempt < 2 and _is_transient_hnsw_error(exc):
+                    if attempt < max_attempts - 1 and _is_transient_hnsw_error(exc):
+                        delay = 0.15 * (2**attempt)
                         logger.warning(
-                            "Transient ChromaDB HNSW query error on '%s' (attempt %d/3): %s",
+                            "Transient ChromaDB HNSW query error on '%s' (attempt %d/%d, retry in %.2fs): %s",
                             collection_name,
                             attempt + 1,
+                            max_attempts,
+                            delay,
                             exc,
                         )
-                        time.sleep(0.15)
+                        time.sleep(delay)
                         continue
+                    if _is_transient_hnsw_error(exc):
+                        pdir = getattr(self, "_persist_dir", None)
+                        files_info = []
+                        if pdir and os.path.isdir(str(pdir)):
+                            for root, _dirs, fnames in os.walk(str(pdir)):
+                                for fn in fnames:
+                                    fp = os.path.join(root, fn)
+                                    try:
+                                        files_info.append(f"{os.path.relpath(fp, str(pdir))}:{os.path.getsize(fp)}")
+                                    except OSError:
+                                        pass
+                        logger.warning(
+                            "Final ChromaDB HNSW query failure on '%s' after %d attempts; persist_files=%s",
+                            collection_name,
+                            max_attempts,
+                            files_info,
+                        )
                     raise
         except VectorStoreError:
             raise
