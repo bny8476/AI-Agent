@@ -143,6 +143,16 @@ class SandboxRunner(Protocol):
         ...
 
 
+class PosixSandboxRunner:
+    """POSIX process-group sandbox runner for non-Windows hosts."""
+
+    def spawn(self, args: list[str], popen_kwargs: dict[str, Any]) -> SandboxedProcess:
+        kwargs = dict(popen_kwargs)
+        kwargs.setdefault("start_new_session", True)
+        proc = subprocess.Popen(args, **kwargs)
+        return SandboxedProcess(proc=proc, contained=False)
+
+
 class WindowsJobObjectSandboxRunner:
     """Windows Job Object process containment (no filesystem or network isolation)."""
 
@@ -544,18 +554,19 @@ def _is_valid_state_entry(entry: Any, allowed_runtime_dirs: set[str], install_id
         norm = os.path.normcase(os.path.normpath(d))
         if norm not in allowed_runtime_dirs:
             return False
-    if os.name == "nt":
-        ue = _get_userenv()
-        adv = _get_advapi32()
-        derived = wintypes.LPVOID()
-        try:
-            if ue.DeriveAppContainerSidFromAppContainerName(profile_name, ctypes.byref(derived)) != 0 or not derived.value:
-                return False
-            if _sid_to_string(int(derived.value)) != sid_str:
-                return False
-        finally:
-            if derived.value:
-                adv.FreeSid(derived)
+    if os.name != "nt":
+        return False
+    ue = _get_userenv()
+    adv = _get_advapi32()
+    derived = wintypes.LPVOID()
+    try:
+        if ue.DeriveAppContainerSidFromAppContainerName(profile_name, ctypes.byref(derived)) != 0 or not derived.value:
+            return False
+        if _sid_to_string(int(derived.value)) != sid_str:
+            return False
+    finally:
+        if derived.value:
+            adv.FreeSid(derived)
     return True
 
 

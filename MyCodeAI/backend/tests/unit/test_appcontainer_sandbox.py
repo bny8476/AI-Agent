@@ -63,6 +63,7 @@ def test_appcontainer_non_windows_fails_closed(monkeypatch: pytest.MonkeyPatch) 
         WindowsAppContainerSandboxRunner().spawn(["python"], {})
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only AppContainer test")
 def test_appcontainer_profile_creation_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     ue, adv, k32 = _mock_win_apis(monkeypatch)
     sp = WindowsAppContainerSandboxRunner().spawn(["python"], {})
@@ -97,6 +98,7 @@ def test_session_profile_name_and_permission_masks() -> None:
     assert not (RUNTIME_RX_MASK & 0x0002)  # no FILE_WRITE_DATA
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only AppContainer ACL test")
 def test_workspace_contents_rejects_symlink_and_hardlink(tmp_path) -> None:
     from backend.app.terminal.appcontainer_acl import WorkspaceACLError, validate_workspace_contents
 

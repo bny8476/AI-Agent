@@ -1,0 +1,8 @@
+# Synthetic test fixtures in test_guardrails.py (commit ae0f6fa)
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:gitlab-pat:71
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:aws-access-token:72
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:jwt:73
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:private-key:80
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:jwt:119
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:generic-api-key:189
+ae0f6fa80c04fd408427bb7224baf8ce47c72686:MyCodeAI/backend/tests/unit/test_guardrails.py:jwt:222

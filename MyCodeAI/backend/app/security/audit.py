@@ -264,28 +264,38 @@ class SecurityAuditService:
             from backend.app.database.models import SecurityAuditChainAnchor
 
             session = self._session_factory()
-            dialect_name = session.bind.dialect.name if session.bind is not None else ""
+            bind = getattr(session, "bind", None)
+            dialect_name = bind.dialect.name if bind is not None else ""
             if dialect_name == "sqlite":
                 session.rollback()
                 session.execute(text("BEGIN IMMEDIATE"))
             elif dialect_name == "postgresql":
                 session.execute(text("SELECT pg_advisory_xact_lock(924501)"))
 
-            last_row = (
-                session.query(SecurityAuditEvent)
-                .filter(SecurityAuditEvent.chain_seq.isnot(None))
-                .order_by(SecurityAuditEvent.chain_seq.desc())
-                .first()
-            )
-            if last_row is not None and last_row.chain_seq is not None and last_row.record_hash:
+            last_row = None
+            anchor = None
+            if hasattr(session, "query"):
+                last_row = (
+                    session.query(SecurityAuditEvent)
+                    .filter(SecurityAuditEvent.chain_seq.isnot(None))
+                    .order_by(SecurityAuditEvent.chain_seq.desc())
+                    .first()
+                )
+            if (
+                last_row is not None
+                and isinstance(last_row.chain_seq, int)
+                and isinstance(last_row.record_hash, str)
+                and last_row.record_hash
+            ):
                 next_seq = last_row.chain_seq + 1
                 prev_hash = last_row.record_hash
             else:
-                anchor = (
-                    session.query(SecurityAuditChainAnchor)
-                    .filter(SecurityAuditChainAnchor.anchor_id == "default")
-                    .first()
-                )
+                if hasattr(session, "query"):
+                    anchor = (
+                        session.query(SecurityAuditChainAnchor)
+                        .filter(SecurityAuditChainAnchor.anchor_id == "default")
+                        .first()
+                    )
                 if anchor is not None:
                     next_seq = anchor.last_pruned_seq + 1
                     prev_hash = anchor.last_pruned_hash

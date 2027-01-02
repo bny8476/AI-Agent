@@ -103,8 +103,13 @@ class TerminalSessionManager:
     @staticmethod
     def _default_sandbox_runner() -> SandboxRunner:
         """Select the default SandboxRunner from TERMINAL_SANDBOX (default: jobobject)."""
-        from backend.app.terminal.sandbox import WindowsAppContainerSandboxRunner
+        from backend.app.terminal.sandbox import (
+            PosixSandboxRunner,
+            WindowsAppContainerSandboxRunner,
+        )
 
+        if os.name != "nt":
+            return PosixSandboxRunner()
         mode = os.getenv("TERMINAL_SANDBOX", "jobobject").strip().lower()
         if mode == "appcontainer":
             return WindowsAppContainerSandboxRunner()

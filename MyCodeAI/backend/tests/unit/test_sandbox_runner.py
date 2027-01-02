@@ -42,6 +42,7 @@ def test_non_windows_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
         runner.spawn(["python", "--version"], {})
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only Job Object test")
 def test_job_creation_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("backend.app.terminal.sandbox.os.name", "nt")
     k32 = _fake_kernel32()

@@ -265,12 +265,13 @@ def test_postgres_advisory_lock_released_after_rollback():
         engine.dispose()
 
 
-def _make_monitored_worker_sf(sf):
+def _make_monitored_worker_sf(engine):
     """Return (worker_sf, pid_box, pid_ready, listener_fn) with after_begin lock_timeout + PID capture."""
     import threading
 
     from sqlalchemy import event, text
 
+    worker_sf = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     pid_box: list[int] = []
     pid_ready = threading.Event()
 
@@ -281,8 +282,8 @@ def _make_monitored_worker_sf(sf):
             pid_box.append(int(pid))
             pid_ready.set()
 
-    event.listen(sf, "after_begin", _after_begin)
-    return sf, pid_box, pid_ready, _after_begin
+    event.listen(worker_sf, "after_begin", _after_begin)
+    return worker_sf, pid_box, pid_ready, _after_begin
 
 
 def _wait_for_blocking_pid(monitor_session, worker_pid: int, holder_pid: int, timeout_s: float = 5.0) -> None:
@@ -312,7 +313,7 @@ def _run_lock_contention_test(*, release_via_commit: bool, worker_fn):
     engine, sf = _get_postgres_session_factory()
     holder = sf()
     monitor = sf()
-    worker_sf, pid_box, pid_ready, listener = _make_monitored_worker_sf(sf)
+    worker_sf, pid_box, pid_ready, listener = _make_monitored_worker_sf(engine)
     pool = ThreadPoolExecutor(max_workers=1)
     fut = None
     try:
@@ -352,7 +353,7 @@ def _run_lock_contention_test(*, release_via_commit: bool, worker_fn):
         except Exception:
             pass
         try:
-            event.remove(sf, "after_begin", listener)
+            event.remove(worker_sf, "after_begin", listener)
         except Exception:
             pass
         engine.dispose()

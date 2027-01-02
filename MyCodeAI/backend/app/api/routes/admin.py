@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -14,7 +14,7 @@ from backend.app.config.settings import PROJECT_ROOT, get_settings
 from backend.app.core.resource_diagnostics import collect_resource_diagnostics
 from backend.app.core.storage_diagnostics import collect_storage_diagnostics
 from backend.app.database.connection import get_db
-from backend.app.database.models import User
+from backend.app.database.models import SecurityAuditEvent, User
 from backend.app.rag.reconcile import reconcile_rag_documents
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -143,6 +143,31 @@ def list_users(
     ]
 
 
+def _record_admin_audit(
+    *,
+    event_type: str,
+    admin_user_id: str,
+    target_user_id: str,
+    reason_code: str,
+) -> None:
+    try:
+        from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+        SecurityAuditService().record_event(
+            SecurityAuditRecord(
+                event_type=event_type,
+                outcome="success",
+                source="admin.routes",
+                user_id=admin_user_id,
+                reason_code=reason_code,
+                metadata={"target_user_id": target_user_id},
+            ),
+            fail_closed=False,
+        )
+    except Exception:
+        pass
+
+
 @router.post("/users/{user_id}/status", response_model=AdminUserSummary)
 def update_user_status(
     user_id: str,
@@ -190,6 +215,7 @@ def update_user_status(
                 detail="Cannot suspend the last active administrator.",
             )
 
+        was_active = bool(target.is_active)
         if payload.is_active:
             if not target.is_active:
                 target.is_active = True
@@ -200,6 +226,20 @@ def update_user_status(
 
         db.commit()
         db.refresh(target)
+        if payload.is_active and not was_active:
+            _record_admin_audit(
+                event_type="admin.user_reactivated",
+                admin_user_id=admin_user_id,
+                target_user_id=target.user_id,
+                reason_code="USER_REACTIVATED",
+            )
+        elif not payload.is_active and was_active:
+            _record_admin_audit(
+                event_type="admin.user_suspended",
+                admin_user_id=admin_user_id,
+                target_user_id=target.user_id,
+                reason_code="USER_SUSPENDED",
+            )
         return AdminUserSummary(
             user_id=target.user_id,
             email=target.email,
@@ -226,6 +266,134 @@ class StorageLocationOut(BaseModel):
 
 class StorageDiagnosticsResponse(BaseModel):
     locations: List[StorageLocationOut]
+
+
+class AdminAuditEventItem(BaseModel):
+    event_id: str
+    event_type: str
+    occurred_at: str
+    outcome: str
+    source: str
+    request_id: Optional[str] = None
+    user_id: Optional[str] = None
+    session_id: Optional[str] = None
+    tool_name: Optional[str] = None
+    policy_id: Optional[str] = None
+    decision: Optional[str] = None
+    reason_code: Optional[str] = None
+
+
+class AdminAuditEventsResponse(BaseModel):
+    items: list[AdminAuditEventItem]
+    total: int
+    limit: int
+    offset: int
+
+
+@router.get("/audit-events", response_model=AdminAuditEventsResponse)
+def list_audit_events(
+    event_type: Optional[str] = Query(default=None, min_length=1, max_length=64),
+    outcome: Optional[str] = Query(default=None, min_length=1, max_length=24),
+    user_id: Optional[str] = Query(default=None, min_length=1, max_length=64),
+    source: Optional[str] = Query(default=None, min_length=1, max_length=64),
+    reason_code: Optional[str] = Query(default=None, min_length=1, max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminAuditEventsResponse:
+    try:
+        query = db.query(SecurityAuditEvent)
+        if event_type is not None:
+            query = query.filter(SecurityAuditEvent.event_type == event_type)
+        if outcome is not None:
+            query = query.filter(SecurityAuditEvent.outcome == outcome)
+        if user_id is not None:
+            query = query.filter(SecurityAuditEvent.user_id == user_id)
+        if source is not None:
+            query = query.filter(SecurityAuditEvent.source == source)
+        if reason_code is not None:
+            query = query.filter(SecurityAuditEvent.reason_code == reason_code)
+
+        total = query.count()
+        rows = (
+            query.order_by(
+                SecurityAuditEvent.occurred_at.desc(),
+                SecurityAuditEvent.event_id.desc(),
+            )
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        items = [
+            AdminAuditEventItem(
+                event_id=row.event_id,
+                event_type=row.event_type,
+                occurred_at=row.occurred_at.isoformat() if row.occurred_at else "",
+                outcome=row.outcome,
+                source=row.source,
+                request_id=row.request_id,
+                user_id=row.user_id,
+                session_id=row.session_id,
+                tool_name=row.tool_name,
+                policy_id=row.policy_id,
+                decision=row.decision,
+                reason_code=row.reason_code,
+            )
+            for row in rows
+        ]
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve audit events.",
+        ) from exc
+
+    try:
+        from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+        SecurityAuditService().record_event(
+            SecurityAuditRecord(
+                event_type="admin.audit_events_viewed",
+                outcome="success",
+                source="admin.routes",
+                user_id=current_admin.user_id,
+                reason_code="AUDIT_EVENTS_VIEWED",
+            ),
+            fail_closed=False,
+        )
+    except Exception:
+        pass
+
+    return AdminAuditEventsResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+class AdminAuditIntegrityResponse(BaseModel):
+    status: str
+    verified_count: int
+    legacy_count: int
+    anchor_present: bool
+    detail: str
+
+
+@router.get("/audit-events/integrity", response_model=AdminAuditIntegrityResponse)
+def get_audit_events_integrity(
+    current_admin: User = Depends(require_admin),
+) -> AdminAuditIntegrityResponse:
+    from backend.app.security.audit import verify_audit_chain
+
+    res = verify_audit_chain()
+    return AdminAuditIntegrityResponse(
+        status=str(res.get("status", "error")),
+        verified_count=int(res.get("verified_count", 0)),
+        legacy_count=int(res.get("legacy_count", 0)),
+        anchor_present=bool(res.get("anchor_present", False)),
+        detail=str(res.get("detail", "Audit chain verification failed.")),
+    )
 
 
 @router.get("/diagnostics/storage", response_model=StorageDiagnosticsResponse)

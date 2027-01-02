@@ -254,6 +254,21 @@ def setup_account(
     token = create_access_token(user.user_id, settings, token_version=user.token_version)
     _set_auth_cookie(response, token, settings)
     _set_csrf_cookie(response, request, generate_csrf_token(settings))
+    try:
+        from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+        SecurityAuditService().record_event(
+            SecurityAuditRecord(
+                event_type="auth.login_succeeded",
+                outcome="success",
+                source="auth.routes",
+                user_id=user.user_id,
+                reason_code="LOGIN_SUCCESS",
+            ),
+            fail_closed=False,
+        )
+    except Exception:
+        pass
     return AuthResponse(
         access_token=token,
         user=UserOut(
@@ -335,6 +350,20 @@ async def login(
         ) from exc
 
     if limited:
+        try:
+            from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+            SecurityAuditService().record_event(
+                SecurityAuditRecord(
+                    event_type="auth.login_rate_limited",
+                    outcome="denied",
+                    source="auth.routes",
+                    reason_code="RATE_LIMITED",
+                ),
+                fail_closed=False,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many login attempts. Please try again later.",
@@ -352,6 +381,20 @@ async def login(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Authentication rate-limiting service unavailable.",
             ) from exc
+        try:
+            from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+            SecurityAuditService().record_event(
+                SecurityAuditRecord(
+                    event_type="auth.login_failed",
+                    outcome="denied",
+                    source="auth.routes",
+                    reason_code="INVALID_CREDENTIALS",
+                ),
+                fail_closed=False,
+            )
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password.",
@@ -370,6 +413,21 @@ async def login(
     token = create_access_token(user.user_id, settings, token_version=user.token_version)
     _set_auth_cookie(response, token, settings)
     _set_csrf_cookie(response, request, generate_csrf_token(settings))
+    try:
+        from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+        SecurityAuditService().record_event(
+            SecurityAuditRecord(
+                event_type="auth.login_succeeded",
+                outcome="success",
+                source="auth.routes",
+                user_id=user.user_id,
+                reason_code="LOGIN_SUCCESS",
+            ),
+            fail_closed=False,
+        )
+    except Exception:
+        pass
     return AuthResponse(
         access_token=token,
         user=UserOut(
@@ -392,6 +450,21 @@ def logout(
     db.add(current_user)
     db.commit()
     _delete_auth_cookies(response, request)
+    try:
+        from backend.app.security.audit import SecurityAuditRecord, SecurityAuditService
+
+        SecurityAuditService().record_event(
+            SecurityAuditRecord(
+                event_type="auth.logout_succeeded",
+                outcome="success",
+                source="auth.routes",
+                user_id=current_user.user_id,
+                reason_code="LOGOUT_SUCCESS",
+            ),
+            fail_closed=False,
+        )
+    except Exception:
+        pass
     return {"status": "logged_out"}
 
 
