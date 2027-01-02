@@ -31,6 +31,8 @@ COVERED_PROTECTED_ROUTES = {
     ("POST", "/api/admin/users/{user_id}/status"),
     ("POST", "/api/admin/rag/reconcile"),
     ("GET", "/api/admin/diagnostics/overview"),
+    ("GET", "/api/admin/audit-events"),
+    ("GET", "/api/admin/audit-events/integrity"),
     ("GET", "/api/admin/diagnostics/resources"),
     ("GET", "/api/admin/diagnostics/storage"),
     ("POST", "/api/chat"),
