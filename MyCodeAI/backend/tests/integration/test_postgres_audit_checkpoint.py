@@ -53,7 +53,7 @@ def test_postgres_checkpoint_export_and_verify(tmp_path: Path):
         ver = verify_audit_checkpoint(session_factory=sf, checkpoint_path=cp_path)
         assert ver.status == "valid"
         assert ver.checkpoint_seq == 3
-        assert ver.db_tip_seq == 3
+        assert ver.db_seq == 3
     finally:
         engine.dispose()
 
@@ -192,7 +192,7 @@ def test_postgres_pruning_and_checkpoint_reconciliation(tmp_path: Path):
             session_factory=sf,
             now=now,
         )
-        assert pruned == 3
+        assert pruned["deleted_count"] == 3
 
         # Advance chain beyond the pre-prune checkpoint if needed; pre-prune checkpoint at seq 4
         # is still valid or behind_pruned depending on anchor_seq (3 <= 4).
@@ -210,7 +210,7 @@ def test_postgres_pruning_and_checkpoint_reconciliation(tmp_path: Path):
             session_factory=sf,
             now=now,
         )
-        assert pruned_2 == 1
+        assert pruned_2["deleted_count"] == 1
 
         ver_old = verify_audit_checkpoint(session_factory=sf, checkpoint_path=cp_path)
         assert ver_old.status == "checkpoint_behind_pruned"
