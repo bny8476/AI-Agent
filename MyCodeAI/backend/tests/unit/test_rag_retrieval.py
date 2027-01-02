@@ -131,13 +131,13 @@ async def test_combined_retrieval_multi_doc_threshold_and_isolation(tmp_path) ->
     r_d2 = await svc.ingest_document(b"Unrelated cooking", filename="cook.txt", document_id="d2", user_id="u1")
     await svc.ingest_project("proj-1", user_id="u1")
 
+    # Wait until a probe query succeeds (10s cap) before assertions
+    import time as _time
+
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
     from backend.app.database.models import Base, RAGDocument
-
-    # Wait until a probe query succeeds (10s cap) before assertions
-    import time as _time
 
     _deadline = _time.monotonic() + 10.0
     while True:
